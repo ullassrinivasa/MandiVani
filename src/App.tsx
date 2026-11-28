@@ -166,15 +166,24 @@ export default function App() {
 
   useEffect(() => {
     fetch('/api/gemini/models')
-      .then((r) => r.json())
-      .then((data) => {
+      .then(async (r) => {
+        const raw = await r.text();
+        try {
+          return { ok: r.ok, status: r.status, data: JSON.parse(raw) };
+        } catch {
+          throw new Error(`HTTP ${r.status} non-JSON response: ${raw}`);
+        }
+      })
+      .then(({ data }) => {
         setGeminiInfo(data);
         if (data?.error) {
           setRawError(String(data.error));
         }
       })
       .catch((err) => {
-        setRawError(`Failed to load Gemini models: ${err instanceof Error ? err.message : String(err)}`);
+        setRawError(
+          `Failed to load Gemini models: ${err instanceof Error ? err.message : String(err)}`
+        );
       });
   }, []);
 

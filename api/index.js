@@ -5,17 +5,37 @@ import { GoogleGenAI } from '@google/genai';
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 
-const geminiApiKey = process.env.GEMINI_API_KEY;
-const ai = geminiApiKey
-  ? new GoogleGenAI({
-      apiKey: geminiApiKey,
+const MISSING_KEY_MESSAGE =
+  'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Vercel Project Settings > Environment Variables and redeploy (or check Settings > Secrets).';
+
+let cachedKey = '';
+let cachedAi = null;
+
+function getAiClient() {
+  const key = (
+    process.env.GEMINI_API_KEY ||
+    process.env.GOOGLE_API_KEY ||
+    process.env.GOOGLE_GEMINI_API_KEY ||
+    ''
+  ).trim();
+  if (!key) {
+    cachedKey = '';
+    cachedAi = null;
+    return null;
+  }
+  if (!cachedAi || cachedKey !== key) {
+    cachedKey = key;
+    cachedAi = new GoogleGenAI({
+      apiKey: key,
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
         },
       },
-    })
-  : null;
+    });
+  }
+  return cachedAi;
+}
 
 let MODEL = '';
 let DISCOVERED_MODELS = [];
@@ -86,6 +106,7 @@ function stripCodeFences(raw) {
 }
 
 async function probeCandidate(candidate) {
+  const ai = getAiClient();
   if (!ai) return false;
   try {
     await Promise.race([
@@ -104,8 +125,9 @@ async function probeCandidate(candidate) {
 }
 
 async function discoverModels() {
+  const ai = getAiClient();
   if (!ai) {
-    MODEL_DISCOVERY_ERROR = 'GEMINI_API_KEY is not set in process.env.';
+    MODEL_DISCOVERY_ERROR = MISSING_KEY_MESSAGE;
     return;
   }
   try {
@@ -153,7 +175,7 @@ async function discoverModels() {
 }
 
 export async function ensureModelsDiscovered() {
-  if (DISCOVERED_MODELS.length > 0 && MODEL) return;
+  if (DISCOVERED_MODELS.length > 0 && MODEL && getAiClient()) return;
   if (!discoveryPromise) {
     discoveryPromise = discoverModels().finally(() => {
       discoveryPromise = null;
@@ -163,8 +185,9 @@ export async function ensureModelsDiscovered() {
 }
 
 async function callGenerateContentWithFallback(params) {
+  const ai = getAiClient();
   if (!ai) {
-    throw new Error('GEMINI_API_KEY is not configured on the server.');
+    throw new Error(MISSING_KEY_MESSAGE);
   }
 
   await ensureModelsDiscovered();
@@ -430,7 +453,38 @@ app.post('/api/parse-onboarding', async (req, res) => {
     const cleaned = stripCodeFences(rawText);
     try {
       const parsed = JSON.parse(cleaned);
-      return res.json(parsed);
+      const normalized = {
+        shopName: typeof parsed.shopName === 'string' ? parsed.shopName.trim() || null : null,
+        licenseNumber:
+          typeof parsed.licenseNumber === 'string' ? parsed.licenseNumber.trim() || null : null,
+        yardName: typeof parsed.yardName === 'string' ? parsed.yardName.trim() || null : null,
+        commissionType:
+          parsed.commissionType === 'flat_per_quintal'
+            ? 'flat_per_quintal'
+            : parsed.commissionType === 'percent'
+            ? 'percent'
+            : null,
+        defaultCommissionPercent:
+          parsed.defaultCommissionPercent !== null &&
+          parsed.defaultCommissionPercent !== undefined &&
+          !Number.isNaN(Number(parsed.defaultCommissionPercent))
+            ? Number(parsed.defaultCommissionPercent)
+            : null,
+        flatPerQuintal:
+          parsed.flatPerQuintal !== null &&
+          parsed.flatPerQuintal !== undefined &&
+          !Number.isNaN(Number(parsed.flatPerQuintal))
+            ? Number(parsed.flatPerQuintal)
+            : null,
+        cessPercent:
+          parsed.cessPercent !== null &&
+          parsed.cessPercent !== undefined &&
+          !Number.isNaN(Number(parsed.cessPercent))
+            ? Number(parsed.cessPercent)
+            : null,
+        _model: usedModel,
+      };
+      return res.json(normalized);
     } catch (parseErr) {
       return res.status(502).json({
         error: `JSON parse failed: ${

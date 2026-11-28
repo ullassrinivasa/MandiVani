@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Volume2, Store, Mic, Square, Loader2 } from 'lucide-react';
+import { Volume2, Store, Mic, Square, Loader2, X, CheckCircle2 } from 'lucide-react';
 import type { CommissionType, MerchantSettings } from '../types/mandi';
 import { speakText } from '../utils/ttsClient';
 import { MandiVoiceRecorder } from '../utils/vadRecorder';
@@ -33,6 +33,8 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
   const [listening, setListening] = useState(false);
   const [parsing, setParsing] = useState(false);
   const [voiceError, setVoiceError] = useState('');
+  const [voiceNotice, setVoiceNotice] = useState('');
+  const [formError, setFormError] = useState('');
   const [typeFallback, setTypeFallback] = useState('');
   const recorderRef = useRef<MandiVoiceRecorder | null>(null);
 
@@ -48,27 +50,58 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
   }, []);
 
   const applyExtractedSetup = (data: Partial<MerchantSettings>) => {
+    const filled: string[] = [];
+    const commPct =
+      data.defaultCommissionPercent !== null &&
+      data.defaultCommissionPercent !== undefined &&
+      !Number.isNaN(Number(data.defaultCommissionPercent))
+        ? Number(data.defaultCommissionPercent)
+        : null;
+    const flatQtl =
+      data.flatPerQuintal !== null &&
+      data.flatPerQuintal !== undefined &&
+      !Number.isNaN(Number(data.flatPerQuintal))
+        ? Number(data.flatPerQuintal)
+        : null;
+    const cessPct =
+      data.cessPercent !== null &&
+      data.cessPercent !== undefined &&
+      !Number.isNaN(Number(data.cessPercent))
+        ? Number(data.cessPercent)
+        : null;
+
+    if (data.shopName) filled.push('Shop Name');
+    if (data.licenseNumber) filled.push('License');
+    if (data.yardName) filled.push('Yard');
+    if (commPct !== null || flatQtl !== null) filled.push('Commission');
+    if (cessPct !== null) filled.push('Cess');
+
     setForm((prev) => ({
       ...prev,
-      ...(data.shopName ? { shopName: data.shopName } : {}),
-      ...(data.licenseNumber ? { licenseNumber: data.licenseNumber } : {}),
-      ...(data.yardName ? { yardName: data.yardName } : {}),
-      ...(data.commissionType ? { commissionType: data.commissionType } : {}),
-      ...(data.defaultCommissionPercent !== null &&
-      data.defaultCommissionPercent !== undefined
-        ? { defaultCommissionPercent: data.defaultCommissionPercent }
+      ...(data.shopName ? { shopName: String(data.shopName) } : {}),
+      ...(data.licenseNumber ? { licenseNumber: String(data.licenseNumber) } : {}),
+      ...(data.yardName ? { yardName: String(data.yardName) } : {}),
+      ...(data.commissionType === 'flat_per_quintal' || data.commissionType === 'percent'
+        ? { commissionType: data.commissionType }
+        : flatQtl !== null && commPct === null
+        ? { commissionType: 'flat_per_quintal' as CommissionType }
         : {}),
-      ...(data.flatPerQuintal !== null && data.flatPerQuintal !== undefined
-        ? { flatPerQuintal: data.flatPerQuintal }
-        : {}),
-      ...(data.cessPercent !== null && data.cessPercent !== undefined
-        ? { cessPercent: data.cessPercent }
-        : {}),
+      ...(commPct !== null ? { defaultCommissionPercent: commPct } : {}),
+      ...(flatQtl !== null ? { flatPerQuintal: flatQtl } : {}),
+      ...(cessPct !== null ? { cessPercent: cessPct } : {}),
     }));
+
+    if (filled.length > 0) {
+      setFormError('');
+      setVoiceNotice(`Auto-filled: ${filled.join(', ')}. Review and tap Save & Start.`);
+    } else {
+      setVoiceNotice('Could not detect shop setup fields. Try mentioning Shop Name, Yard, and Commission %.');
+    }
   };
 
   const toggleVoiceFill = async () => {
     setVoiceError('');
+    setVoiceNotice('');
     if (listening) {
       setListening(false);
       setParsing(true);
@@ -117,6 +150,7 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
     if (!typeFallback.trim() || parsing) return;
     setParsing(true);
     setVoiceError('');
+    setVoiceNotice('');
     try {
       const res = await fetch('/api/parse-onboarding', {
         method: 'POST',
@@ -148,7 +182,11 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.shopName.trim()) return;
+    if (!form.shopName.trim()) {
+      setFormError('Please enter your Shop Name (ಅಂಗಡಿ ಹೆಸರು) to continue.');
+      return;
+    }
+    setFormError('');
     onComplete({
       ...initialSettings,
       shopName: form.shopName.trim(),
@@ -241,8 +279,32 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
         </div>
 
         {voiceError && (
+          <div
+            role="alert"
+            className="rounded-lg bg-[#FEF2F2] border border-[#DC2626] px-3 py-2 text-xs font-mono text-[#991B1B] whitespace-pre-wrap break-words flex items-start justify-between gap-2"
+          >
+            <span>{voiceError}</span>
+            <button
+              type="button"
+              onClick={() => setVoiceError('')}
+              aria-label="Dismiss error"
+              className="p-0.5 text-[#991B1B] shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {voiceNotice && !voiceError && (
+          <div className="rounded-lg bg-[#F0FDF4] border border-[#14532D] px-3 py-2 text-xs font-bold text-[#14532D] flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{voiceNotice}</span>
+          </div>
+        )}
+
+        {formError && (
           <div className="rounded-lg bg-[#FEF2F2] border border-[#DC2626] px-3 py-2 text-xs font-bold text-[#991B1B]">
-            {voiceError}
+            {formError}
           </div>
         )}
 
