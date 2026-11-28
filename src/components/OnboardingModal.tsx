@@ -3,6 +3,7 @@ import { Volume2, Store, Mic, Square, Loader2, X, CheckCircle2 } from 'lucide-re
 import type { CommissionType, MerchantSettings } from '../types/mandi';
 import { speakText } from '../utils/ttsClient';
 import { MandiVoiceRecorder } from '../utils/vadRecorder';
+import { normalizeWisprFlowUrl } from '../utils/storage';
 
 interface OnboardingModalProps {
   initialSettings: MerchantSettings;
@@ -19,6 +20,7 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
     flatPerQuintal: number | string;
     cessPercent: number | string;
     warningThresholdPercent: number | string;
+    wisprFlowUrl: string;
   }>({
     shopName: initialSettings.shopName || '',
     licenseNumber: initialSettings.licenseNumber || '',
@@ -28,6 +30,7 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
     flatPerQuintal: initialSettings.flatPerQuintal ?? 25,
     cessPercent: initialSettings.cessPercent ?? 0.6,
     warningThresholdPercent: initialSettings.warningThresholdPercent ?? 5,
+    wisprFlowUrl: initialSettings.wisprFlowUrl || '',
   });
 
   const [listening, setListening] = useState(false);
@@ -114,11 +117,22 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
           body: JSON.stringify({ audioBase64, mimeType }),
         });
         const rawBody = await res.text();
-        let data: Partial<MerchantSettings> & { error?: string; rawModelText?: string };
+        let data: Partial<MerchantSettings> & {
+          error?: string;
+          rawModelText?: string;
+          keyMissing?: boolean;
+          message?: string;
+        };
         try {
           data = JSON.parse(rawBody);
         } catch {
           throw new Error(`HTTP ${res.status} non-JSON response: ${rawBody}`);
+        }
+        if (data.keyMissing) {
+          setVoiceNotice(
+            'Gemini key not set — please fill Shop Name below and tap Save & Start.'
+          );
+          return;
         }
         if (!res.ok) {
           throw new Error(
@@ -158,11 +172,22 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
         body: JSON.stringify({ text: typeFallback.trim() }),
       });
       const rawBody = await res.text();
-      let data: Partial<MerchantSettings> & { error?: string; rawModelText?: string };
+      let data: Partial<MerchantSettings> & {
+        error?: string;
+        rawModelText?: string;
+        keyMissing?: boolean;
+        message?: string;
+      };
       try {
         data = JSON.parse(rawBody);
       } catch {
         throw new Error(`HTTP ${res.status} non-JSON response: ${rawBody}`);
+      }
+      if (data.keyMissing) {
+        setVoiceNotice(
+          'Gemini key not set — please enter your Shop Name below and tap Save & Start.'
+        );
+        return;
       }
       if (!res.ok) {
         throw new Error(
@@ -197,6 +222,7 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
       flatPerQuintal: Number(form.flatPerQuintal) || 0,
       cessPercent: Number(form.cessPercent) || 0,
       warningThresholdPercent: Number(form.warningThresholdPercent) || 5,
+      wisprFlowUrl: normalizeWisprFlowUrl(form.wisprFlowUrl),
       onboarded: true,
     });
   };
@@ -427,6 +453,19 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
           <p className="text-[11px] text-[#57534E]">
             APMC Cess (%) is included within your Dallali fee (not charged separately).
           </p>
+
+          <div>
+            <label className="block text-xs font-bold text-[#1C1917] mb-1">
+              Wispr Flow AI Link (Optional Voice App / URL)
+            </label>
+            <input
+              type="text"
+              value={form.wisprFlowUrl}
+              onChange={(e) => setForm({ ...form, wisprFlowUrl: e.target.value })}
+              placeholder="https://wisprflow.ai or wisprflow://..."
+              className="w-full min-h-[44px] rounded-lg border border-[#CBD5E1] px-3 text-xs font-mono font-semibold"
+            />
+          </div>
         </div>
 
         <button

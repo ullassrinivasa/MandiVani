@@ -132,6 +132,7 @@ export default function BillCard({
         ? String(src.hamali)
         : '',
     tuka: src.tuka ? String(src.tuka) : '',
+    other_deductions: src.other_deductions ? String(src.other_deductions) : '',
     advance_today: src.advance_today ? String(src.advance_today) : '',
     earlier_advance_recovered: src.earlier_advance_recovered
       ? String(src.earlier_advance_recovered)
@@ -267,6 +268,7 @@ export default function BillCard({
               hamali: editForm.hamali_payer === 'farmer' ? hamaliNum : 0,
               buyer_hamali: editForm.hamali_payer === 'buyer' ? hamaliNum : 0,
               tuka: Math.max(0, Number(editForm.tuka) || 0),
+              other_deductions: Math.max(0, Number(editForm.other_deductions) || 0),
               advance_today: Math.max(0, Number(editForm.advance_today) || 0),
               earlier_advance_recovered: Math.max(
                 0,
@@ -507,7 +509,18 @@ export default function BillCard({
             </label>
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-3 gap-2">
+            <label className="block">
+              <span className="text-[11px] font-bold text-[#57534E]">Other Deductions ₹</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                value={editForm.other_deductions}
+                onChange={(e) => setEditForm((p) => ({ ...p, other_deductions: e.target.value }))}
+                className="w-full min-h-[38px] rounded-lg border border-[#CBD5E1] bg-white px-2 text-xs font-mono font-bold mt-0.5"
+              />
+            </label>
             <label className="block">
               <span className="text-[11px] font-bold text-[#57534E]">Advance Today ₹</span>
               <input
@@ -986,13 +999,29 @@ export default function BillCard({
             }`}
           >
             <div>
-              <div className="font-semibold text-[#1C1917]">ತೂಕ / Tuka (Weighing)</div>
+              <div className="font-semibold text-[#1C1917]">ತೂಕ / Tuka / Tulai (Weighing)</div>
               <div className="text-xs text-[#57534E]">Recipient: Weighbridge / Yard</div>
             </div>
             <span className="font-bold font-mono text-[#1C1917] tabular-nums shrink-0">
               -₹{formatINR(math.tuka)}
             </span>
           </div>
+
+          {math.other_deductions > 0 && (
+            <div
+              className={`px-3.5 py-2.5 flex justify-between items-start gap-2 ${
+                isFlashed('other_deductions') ? 'animate-amber-flash' : 'bg-white'
+              }`}
+            >
+              <div>
+                <div className="font-semibold text-[#1C1917]">ಇತರೆ ಕಡಿತ / Other Deductions</div>
+                <div className="text-xs text-[#57534E]">Yard / Misc charges</div>
+              </div>
+              <span className="font-bold font-mono text-[#1C1917] tabular-nums shrink-0">
+                -₹{formatINR(math.other_deductions)}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Advances Listed Separately */}

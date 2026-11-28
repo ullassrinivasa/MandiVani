@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, Save } from 'lucide-react';
 import type { CommissionType, MerchantSettings } from '../types/mandi';
 import { MANDI_CROPS } from '../data/mandiVocabulary';
+import { normalizeWisprFlowUrl } from '../utils/storage';
 
 interface SettingsModalProps {
   settings: MerchantSettings;
@@ -20,8 +21,10 @@ export default function SettingsModal({ settings, onSave, onClose }: SettingsMod
     cessPercent: number | string;
     warningThresholdPercent: number | string;
     cropCommissions: Record<string, number>;
+    wisprFlowUrl: string;
   }>({
     ...settings,
+    wisprFlowUrl: settings.wisprFlowUrl || '',
   });
 
   const updateCropRate = (cropKey: string, val: string) => {
@@ -47,6 +50,7 @@ export default function SettingsModal({ settings, onSave, onClose }: SettingsMod
       cessPercent: Number(form.cessPercent) || 0,
       warningThresholdPercent: Number(form.warningThresholdPercent) || 5,
       cropCommissions: form.cropCommissions,
+      wisprFlowUrl: normalizeWisprFlowUrl(form.wisprFlowUrl),
     });
     onClose();
   };
@@ -210,6 +214,22 @@ export default function SettingsModal({ settings, onSave, onClose }: SettingsMod
                 </div>
               ))}
             </div>
+          </div>
+
+          <div>
+            <label className="text-xs font-bold text-[#1C1917]">
+              Wispr Flow AI Link (Voice Dictation App / URL)
+            </label>
+            <input
+              type="text"
+              value={form.wisprFlowUrl}
+              onChange={(e) => setForm({ ...form, wisprFlowUrl: e.target.value })}
+              placeholder="https://wisprflow.ai or wisprflow://..."
+              className="w-full min-h-[48px] rounded-lg border border-[#CBD5E1] px-3 text-xs font-mono font-semibold mt-1"
+            />
+            <p className="text-[11px] text-[#57534E] mt-1">
+              Tapping "Speak via Wispr Flow AI" on the voice dock opens this link directly.
+            </p>
           </div>
         </div>
 

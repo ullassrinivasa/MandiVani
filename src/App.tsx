@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   Settings,
@@ -38,8 +38,8 @@ import {
   validateBillForSave,
 } from './utils/calculations';
 import { matchVillage, normalizeCrop } from './data/mandiVocabulary';
-import { MandiVoiceRecorder } from './utils/vadRecorder';
 import { buildBillReadoutText, speakText } from './utils/ttsClient';
+import { parseOfflineVoiceCommand, SAMPLE_MANDI_UTTERANCE } from './lib/offlineParser';
 import BillCard from './components/BillCard';
 import VoiceDock from './components/VoiceDock';
 import OnboardingModal from './components/OnboardingModal';
@@ -74,6 +74,8 @@ function createEmptyDraft(): BillRecord {
     buyer_hamali: 0,
     hamali_payer: 'none',
     tuka: 0,
+    other_deductions: 0,
+    dalali_override_amount: null,
     advance_today: 0,
     earlier_advance_to_deduct: 0,
     earlier_advance_recovered: 0,
@@ -107,9 +109,7 @@ export default function App() {
   const [statusBanner, setStatusBanner] = useState<StatusBanner | null>(null);
   const [farmerConsent, setFarmerConsent] = useState(false);
 
-  const [isListening, setIsListening] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
-  const [vadLevel, setVadLevel] = useState(0);
 
   const [showSettings, setShowSettings] = useState(false);
   const [showLedger, setShowLedger] = useState(false);
@@ -118,11 +118,13 @@ export default function App() {
   );
   const [isSyncing, setIsSyncing] = useState(false);
   const [rawError, setRawError] = useState<string | null>(null);
+  const [offlineBannerMessage, setOfflineBannerMessage] = useState<string | null>(null);
   const [geminiInfo, setGeminiInfo] = useState<{
     model: string;
     flashCandidates: string[];
     allModels: string[];
     error: string | null;
+    keyMissing?: boolean;
   } | null>(null);
   const [testingGemini, setTestingGemini] = useState(false);
   const [geminiTestResult, setGeminiTestResult] = useState<{
@@ -136,8 +138,6 @@ export default function App() {
   const [editBillSignal, setEditBillSignal] = useState<{ billId: string; nonce: number } | null>(
     null
   );
-
-  const recorderRef = useRef<MandiVoiceRecorder | null>(null);
 
   const flushSyncQueue = async () => {
     const current = loadSyncQueue();
@@ -190,14 +190,15 @@ export default function App() {
       })
       .then(({ data }) => {
         setGeminiInfo(data);
-        if (data?.error) {
+        if (data?.keyMissing) {
+          setOfflineBannerMessage(data.message || 'Gemini key not set, using offline parser');
+          setRawError(null);
+        } else if (data?.error) {
           setRawError(String(data.error));
         }
       })
-      .catch((err) => {
-        setRawError(
-          `Failed to load Gemini models: ${err instanceof Error ? err.message : String(err)}`
-        );
+      .catch(() => {
+        setOfflineBannerMessage('Gemini key not set, using offline parser');
       });
   }, []);
 
@@ -248,54 +249,6 @@ export default function App() {
     return false;
   };
 
-  const handleToggleListen = async () => {
-    if (isListening) {
-      setIsListening(false);
-      setIsProcessing(true);
-      setRawError(null);
-      try {
-        if (!recorderRef.current) return;
-        const { audioBase64, mimeType, vadStats } = await recorderRef.current.stop();
-        setVadLevel(0);
-
-        if (vadStats.noisy) {
-          const msg = 'Market sound is loud. Please hold the phone closer and repeat.';
-          setStatusBanner({ type: 'warn', text: msg });
-          setRawError(msg);
-          speakText(
-            'ಮಾರುಕಟ್ಟೆಯಲ್ಲಿ ಶಬ್ದ ಜಾಸ್ತಿ ಇದೆ. ಫೋನ್ ಹತ್ತಿರ ಹಿಡಿದು ಮತ್ತೆ ಹೇಳಿ. ' + msg,
-            'kn-IN'
-          );
-          setIsProcessing(false);
-          return;
-        }
-
-        await sendToGeminiParser({ audioBase64, mimeType });
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        setStatusBanner({ type: 'error', text: msg });
-        setRawError(msg);
-        setIsProcessing(false);
-      }
-      return;
-    }
-
-    setRawError(null);
-    try {
-      const rec = new MandiVoiceRecorder({
-        onLevel: (lvl) => setVadLevel(lvl),
-      });
-      recorderRef.current = rec;
-      await rec.start();
-      setIsListening(true);
-      setStatusBanner(null);
-    } catch (err) {
-      const msg = `Microphone error: ${err instanceof Error ? err.message : String(err)}`;
-      setStatusBanner({ type: 'error', text: msg });
-      setRawError(msg);
-    }
-  };
-
   const handleSubmitText = async (text: string) => {
     setIsProcessing(true);
     setStatusBanner(null);
@@ -310,12 +263,26 @@ export default function App() {
     try {
       const res = await fetch('/api/gemini/test', { method: 'POST' });
       const data = await res.json();
+      if (data?.keyMissing) {
+        const msg = data.message || 'Gemini key not set, using offline parser';
+        setOfflineBannerMessage(msg);
+        setGeminiInfo((prev) => ({
+          model: prev?.model || 'offline-parser',
+          flashCandidates: prev?.flashCandidates || [],
+          allModels: prev?.allModels || [],
+          error: null,
+          keyMissing: true,
+        }));
+        setGeminiTestResult({ ok: false, model: 'offline-parser', error: msg });
+        return;
+      }
       if (data.allModels || data.flashCandidates) {
         setGeminiInfo((prev) => ({
           model: data.model || prev?.model || '',
           flashCandidates: data.flashCandidates || prev?.flashCandidates || [],
           allModels: data.allModels || prev?.allModels || [],
           error: data.ok ? null : data.error?.message || prev?.error || null,
+          keyMissing: false,
         }));
       }
       if (!res.ok || !data.ok) {
@@ -325,6 +292,7 @@ export default function App() {
         setGeminiTestResult({ ok: false, model: data.model, error: errText });
         setRawError(errText);
       } else {
+        setOfflineBannerMessage(null);
         setGeminiTestResult({
           ok: true,
           model: data.model,
@@ -340,11 +308,41 @@ export default function App() {
     }
   };
 
+  const runOfflineParser = (text: string, bannerMsg?: string) => {
+    const parserContext = {
+      hasActiveDraft: Boolean(
+        activeBill.farmer_name ||
+          activeBill.lot_number ||
+          activeBill.crop ||
+          activeBill.weight_quintals > 0 ||
+          activeBill.araju_rate > 0 ||
+          activeBill.locked
+      ),
+      activeBillSummary: {
+        locked: activeBill.locked,
+        farmer_name: activeBill.farmer_name,
+        lot_number: activeBill.lot_number,
+        crop: activeBill.crop,
+      },
+    };
+    const offlineParsed = parseOfflineVoiceCommand(text, parserContext);
+    setRawError(null);
+    setOfflineBannerMessage(bannerMsg || 'Gemini key not set, using offline parser');
+    setLowConfidenceFields([]);
+    applyParsedIntent(offlineParsed);
+  };
+
   const sendToGeminiParser = async (payload: {
     audioBase64?: string;
     mimeType?: string;
     text?: string;
   }) => {
+    if (!navigator.onLine && payload.text) {
+      runOfflineParser(payload.text, 'Gemini key not set, using offline parser');
+      setIsProcessing(false);
+      return;
+    }
+
     try {
       const res = await fetch('/api/parse-voice', {
         method: 'POST',
@@ -353,7 +351,12 @@ export default function App() {
           ...payload,
           context: {
             hasActiveDraft: Boolean(
-              activeBill.farmer_name || activeBill.lot_number || activeBill.locked
+              activeBill.farmer_name ||
+                activeBill.lot_number ||
+                activeBill.crop ||
+                activeBill.weight_quintals > 0 ||
+                activeBill.araju_rate > 0 ||
+                activeBill.locked
             ),
             activeBillSummary: {
               serial_number: activeBill.serial_number,
@@ -376,6 +379,20 @@ export default function App() {
         parsed = JSON.parse(rawBody);
       } catch {
         throw new Error(`HTTP ${res.status} non-JSON response: ${rawBody}`);
+      }
+
+      if (parsed?.keyMissing) {
+        const msg = parsed.message || 'Gemini key not set, using offline parser';
+        setOfflineBannerMessage(msg);
+        if (payload.text) {
+          runOfflineParser(payload.text, msg);
+        } else {
+          setStatusBanner({
+            type: 'info',
+            text: `${msg}. Type or use browser Mic in the bar below.`,
+          });
+        }
+        return;
       }
 
       if (!res.ok || !parsed) {
@@ -402,6 +419,10 @@ export default function App() {
       setLowConfidenceFields(parsed.low_confidence_fields || []);
       applyParsedIntent(parsed);
     } catch (err) {
+      if (payload.text) {
+        runOfflineParser(payload.text, 'Gemini key not set, using offline parser');
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       setStatusBanner({ type: 'error', text: msg });
       setRawError(msg);
@@ -669,6 +690,11 @@ export default function App() {
       changedFields.push('hamali');
     }
     applyIfPresent('tuka', p.tuka);
+    applyIfPresent('other_deductions', p.other_deductions);
+    if (p.dalali_amount !== null && p.dalali_amount !== undefined) {
+      baseBill.dalali_override_amount = Number(p.dalali_amount);
+      changedFields.push('dalali');
+    }
     applyIfPresent('advance_today', p.advance_today);
     if (p.earlier_advance_to_deduct !== null && p.earlier_advance_to_deduct !== undefined) {
       baseBill.earlier_advance_recovered = Number(p.earlier_advance_to_deduct);
@@ -1220,6 +1246,12 @@ export default function App() {
 
         {/* Main Content */}
         <main className="px-4 pt-4 space-y-4">
+          {offlineBannerMessage && (
+            <div className="rounded-xl bg-[#FEF3C7] border border-[#D97706] px-3 py-2 text-xs font-bold text-[#92400E] flex items-center justify-between gap-2">
+              <span>{offlineBannerMessage}</span>
+            </div>
+          )}
+
           {statusBanner && (
             <div
               className={`rounded-xl p-3 border text-xs font-bold flex items-center justify-between gap-2 ${
@@ -1284,16 +1316,21 @@ export default function App() {
                 ಉದಾಹರಣೆ ಮಾತು / Sample Voice Commands:
               </div>
               <div className="mt-1">
-                “Lot 14, Challakere Ramesh, 9845012345, Eerulli 30 moote, 15 quintal, araju rate saavira entnoora aivattu, hamali 300”
+                “{SAMPLE_MANDI_UTTERANCE}”
               </div>
-              <div>Correction: “Rate eradu saavira maadu” · Lock: “Confirm” / “Sari”</div>
+              <div>Correction: “make hamali 450” · “rate 1900” · Lock: “Confirm” / “Sari”</div>
             </div>
 
             <div className="pt-2 border-t border-[#E2E8F0] space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="font-bold text-[#1C1917] truncate">
-                    Active MODEL: <span className="font-mono text-[#14532D]">{geminiInfo?.model || 'Discovering...'}</span>
+                    Active MODEL:{' '}
+                    <span className="font-mono text-[#14532D]">
+                      {geminiInfo?.keyMissing
+                        ? 'offline-parser'
+                        : geminiInfo?.model || 'Discovering...'}
+                    </span>
                   </div>
                   {geminiInfo?.allModels?.length ? (
                     <div className="text-[11px] text-[#57534E] truncate">
@@ -1341,12 +1378,21 @@ export default function App() {
 
         {/* Bottom Floating Voice Dock */}
         <VoiceDock
-          isListening={isListening}
           isProcessing={isProcessing}
-          vadLevel={vadLevel}
+          wisprFlowUrl={settings.wisprFlowUrl}
+          onSaveWisprFlowUrl={(url) => {
+            const next = { ...settings, wisprFlowUrl: url };
+            setSettings(next);
+            saveSettings(next);
+            setStatusBanner({
+              type: 'success',
+              text: url
+                ? 'Wispr Flow AI link saved. Tap "Speak via Wispr Flow AI" anytime.'
+                : 'Wispr Flow AI link cleared.',
+            });
+          }}
           rawError={rawError}
           onClearError={() => setRawError(null)}
-          onToggleListen={handleToggleListen}
           onSubmitText={handleSubmitText}
         />
       </div>

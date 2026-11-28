@@ -1,59 +1,99 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, Square, Send, Loader2, Sparkles, X } from 'lucide-react';
+import {
+  Send,
+  Loader2,
+  Sparkles,
+  ExternalLink,
+  Link2,
+  X,
+  Check,
+  Mic,
+  Square,
+  FileText,
+} from 'lucide-react';
+import { normalizeWisprFlowUrl } from '../utils/storage';
+import { SAMPLE_MANDI_UTTERANCE } from '../lib/offlineParser';
+
+interface BrowserSpeechRecognitionEvent {
+  resultIndex: number;
+  results: {
+    length: number;
+    [index: number]: {
+      isFinal: boolean;
+      0: { transcript: string };
+    };
+  };
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((ev: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type SpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition || w.webkitSpeechRecognition || null;
+}
 
 interface VoiceDockProps {
-  isListening: boolean;
   isProcessing: boolean;
-  vadLevel: number;
+  wisprFlowUrl?: string;
+  onSaveWisprFlowUrl: (url: string) => void;
   rawError?: string | null;
   onClearError?: () => void;
-  onToggleListen: () => void;
   onSubmitText: (text: string) => void;
 }
 
-type InputMode = 'wispr' | 'mic';
-
-const MODE_KEY = 'mandivani_voice_input_mode_v1';
-
 export default function VoiceDock({
-  isListening,
   isProcessing,
-  vadLevel,
+  wisprFlowUrl = '',
+  onSaveWisprFlowUrl,
   rawError,
   onClearError,
-  onToggleListen,
   onSubmitText,
 }: VoiceDockProps) {
-  const [mode, setMode] = useState<InputMode>(() => {
-    try {
-      const saved = localStorage.getItem(MODE_KEY);
-      return saved === 'mic' ? 'mic' : 'wispr';
-    } catch {
-      return 'wispr';
-    }
-  });
   const [textInput, setTextInput] = useState('');
   const [autoSendDictation, setAutoSendDictation] = useState(true);
+  const [editingLink, setEditingLink] = useState(false);
+  const [linkDraft, setLinkDraft] = useState(wisprFlowUrl);
+  const [linkError, setLinkError] = useState('');
+  const [isListening, setIsListening] = useState(false);
+  const [micNotice, setMicNotice] = useState<string | null>(null);
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const prevLenRef = useRef(0);
   const autoTimerRef = useRef<number | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+
+  const speechAvailable = Boolean(getSpeechRecognitionCtor());
+  const safeUrl = normalizeWisprFlowUrl(wisprFlowUrl);
+  const isHttpUrl = /^https?:\/\//i.test(safeUrl);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(MODE_KEY, mode);
-    } catch {
-      // ignore storage errors
-    }
-    if (mode === 'wispr') {
-      setTimeout(() => inputRef.current?.focus(), 50);
-    }
-  }, [mode]);
+    setLinkDraft(wisprFlowUrl || '');
+  }, [wisprFlowUrl]);
 
   useEffect(() => {
     return () => {
       if (autoTimerRef.current !== null) {
         window.clearTimeout(autoTimerRef.current);
+      }
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore cleanup stop errors
       }
     };
   }, []);
@@ -89,6 +129,87 @@ export default function VoiceDock({
     }
   };
 
+  const handleLoadSample = () => {
+    if (autoTimerRef.current !== null) {
+      window.clearTimeout(autoTimerRef.current);
+      autoTimerRef.current = null;
+    }
+    prevLenRef.current = SAMPLE_MANDI_UTTERANCE.length;
+    setTextInput(SAMPLE_MANDI_UTTERANCE);
+    setMicNotice(null);
+    setTimeout(() => inputRef.current?.focus(), 40);
+  };
+
+  const toggleBrowserMic = () => {
+    setMicNotice(null);
+    if (isListening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setIsListening(false);
+      return;
+    }
+
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      setMicNotice('Browser speech recognition unavailable — type or paste in the text box beside the mic.');
+      inputRef.current?.focus();
+      return;
+    }
+
+    try {
+      const rec = new Ctor();
+      rec.lang = 'en-IN';
+      rec.interimResults = true;
+      rec.continuous = false;
+      let latestTranscript = '';
+
+      rec.onresult = (ev) => {
+        let combined = '';
+        let hasFinal = false;
+        for (let i = 0; i < ev.results.length; i += 1) {
+          combined += ev.results[i][0].transcript;
+          if (ev.results[i].isFinal) hasFinal = true;
+        }
+        latestTranscript = combined.trim();
+        prevLenRef.current = latestTranscript.length;
+        setTextInput(latestTranscript);
+        if (hasFinal && autoSendDictation && latestTranscript && !isProcessing) {
+          try {
+            rec.stop();
+          } catch {
+            // ignore
+          }
+          setIsListening(false);
+          submitNow(latestTranscript);
+        }
+      };
+
+      rec.onerror = (ev) => {
+        setIsListening(false);
+        const reason = ev?.error === 'not-allowed'
+          ? 'Microphone permission denied — use the text input beside the mic.'
+          : 'Browser speech recognition unavailable here — use the text input beside the mic.';
+        setMicNotice(reason);
+        inputRef.current?.focus();
+      };
+
+      rec.onend = () => {
+        setIsListening(false);
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+      setIsListening(true);
+    } catch {
+      setIsListening(false);
+      setMicNotice('Browser speech recognition failed to start — type in the text box beside the mic.');
+      inputRef.current?.focus();
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -101,144 +222,215 @@ export default function VoiceDock({
     submitNow(textInput);
   };
 
+  const handleSaveLink = (e: React.FormEvent) => {
+    e.preventDefault();
+    const raw = linkDraft.trim();
+    if (!raw) {
+      onSaveWisprFlowUrl('');
+      setLinkError('');
+      setEditingLink(false);
+      return;
+    }
+    const normalized = normalizeWisprFlowUrl(raw);
+    if (!normalized) {
+      setLinkError('Enter a valid https://, http://, or wisprflow:// link.');
+      return;
+    }
+    onSaveWisprFlowUrl(normalized);
+    setLinkError('');
+    setEditingLink(false);
+    setTimeout(() => inputRef.current?.focus(), 60);
+  };
+
   return (
     <div className="fixed bottom-0 left-0 right-0 z-40 flex justify-center pointer-events-none">
       <div className="w-full max-w-[480px] bg-[#FAF7EE]/95 backdrop-blur-md border-t border-[#CBD5E1] px-4 py-2.5 pointer-events-auto space-y-2">
-        {/* Mode Switcher */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="inline-flex p-0.5 rounded-lg bg-[#E7E2D3] border border-[#CBD5E1]">
+        {/* Top Row: Wispr Flow AI Launch Link + Edit Link + Load sample + Auto-send */}
+        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {safeUrl ? (
+              <a
+                href={safeUrl}
+                target={isHttpUrl ? '_blank' : undefined}
+                rel={isHttpUrl ? 'noopener noreferrer' : undefined}
+                onClick={() => setTimeout(() => inputRef.current?.focus(), 80)}
+                className="min-h-[34px] px-2.5 rounded-full bg-[#14532D] text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-[0_2px_0_0_#003B1B] active:scale-[0.99] transition-transform min-w-0 truncate"
+              >
+                <Sparkles className="w-3 h-3 text-[#BBF7D0] shrink-0" />
+                <span className="truncate">Wispr Flow AI</span>
+                <ExternalLink className="w-3 h-3 text-[#BBF7D0] shrink-0" />
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setLinkDraft('');
+                  setLinkError('');
+                  setEditingLink(true);
+                }}
+                className="min-h-[34px] px-2.5 rounded-full bg-[#14532D] text-white text-[11px] font-bold inline-flex items-center gap-1 shadow-[0_2px_0_0_#003B1B] truncate"
+              >
+                <Link2 className="w-3 h-3 text-[#BBF7D0] shrink-0" />
+                <span className="truncate">Wispr Flow Link</span>
+              </button>
+            )}
+
             <button
               type="button"
-              onClick={() => setMode('wispr')}
-              className={`min-h-[34px] px-3 rounded-md text-xs font-bold transition-colors whitespace-nowrap ${
-                mode === 'wispr'
-                  ? 'bg-[#14532D] text-white'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
+              onClick={() => {
+                setLinkDraft(wisprFlowUrl || '');
+                setLinkError('');
+                setEditingLink((prev) => !prev);
+              }}
+              aria-label="Configure Wispr Flow AI link"
+              title="Set or change Wispr Flow AI link"
+              className="min-h-[34px] min-w-[34px] px-1.5 rounded-full border border-[#CBD5E1] bg-white text-[#14532D] flex items-center justify-center shrink-0"
             >
-              Wispr Flow / Type
+              <Link2 className="w-3.5 h-3.5" />
             </button>
+
             <button
               type="button"
-              onClick={() => setMode('mic')}
-              className={`min-h-[34px] px-3 rounded-md text-xs font-bold transition-colors whitespace-nowrap ${
-                mode === 'mic'
-                  ? 'bg-[#14532D] text-white'
-                  : 'text-[#57534E] hover:text-[#1C1917]'
-              }`}
+              onClick={handleLoadSample}
+              disabled={isProcessing}
+              className="min-h-[34px] px-2.5 rounded-full border border-[#14532D] bg-[#F0FDF4] text-[#14532D] text-[11px] font-bold inline-flex items-center gap-1 shrink-0"
             >
-              Browser Mic
+              <FileText className="w-3 h-3 shrink-0" />
+              <span>Load sample</span>
             </button>
           </div>
 
-          {mode === 'wispr' && (
-            <label className="flex items-center gap-1.5 text-[11px] font-bold text-[#14532D] cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={autoSendDictation}
-                onChange={(e) => setAutoSendDictation(e.target.checked)}
-                className="w-4 h-4 accent-[#14532D] rounded"
-              />
-              Auto-send dictation
-            </label>
-          )}
+          <label className="flex items-center gap-1 text-[11px] font-bold text-[#14532D] cursor-pointer select-none shrink-0">
+            <input
+              type="checkbox"
+              checked={autoSendDictation}
+              onChange={(e) => setAutoSendDictation(e.target.checked)}
+              className="w-3.5 h-3.5 accent-[#14532D] rounded"
+            />
+            Auto-send
+          </label>
         </div>
 
-        {mode === 'wispr' ? (
-          <form onSubmit={handleFormSubmit} className="flex items-end gap-2">
-            <div className="flex-1 relative">
-              <textarea
-                ref={inputRef}
-                rows={2}
-                value={textInput}
-                onChange={handleChange}
-                onKeyDown={handleKeyDown}
-                disabled={isProcessing}
-                placeholder="Focus here & dictate with Wispr Flow (Kannada / Kanglish / English)..."
-                className="w-full rounded-xl border-2 border-[#14532D] bg-white px-3 py-2 text-sm font-medium text-[#1C1917] placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#BBF7D0] resize-none"
-              />
+        {/* Inline Wispr Flow AI Link Setup */}
+        {editingLink && (
+          <form
+            onSubmit={handleSaveLink}
+            className="rounded-xl bg-white border-[1.5px] border-[#14532D] p-2.5 space-y-2"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-bold text-[#14532D]">
+                Wispr Flow AI Link (Web URL or App Link)
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditingLink(false)}
+                aria-label="Close link editor"
+                className="p-1 text-[#57534E]"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-            <button
-              type="submit"
-              disabled={isProcessing || !textInput.trim()}
-              aria-label="Parse dictated command"
-              className="h-[56px] min-w-[56px] px-4 rounded-xl bg-[#14532D] text-white font-bold text-xs flex flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_0_#003B1B] disabled:opacity-50"
-            >
-              {isProcessing ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : (
-                <>
-                  <Send className="w-4 h-4" />
-                  <span>Send</span>
-                </>
-              )}
-            </button>
+            <div className="flex gap-1.5">
+              <input
+                type="text"
+                autoFocus
+                value={linkDraft}
+                onChange={(e) => setLinkDraft(e.target.value)}
+                placeholder="https://wisprflow.ai or wisprflow://..."
+                className="flex-1 min-h-[38px] rounded-lg border border-[#CBD5E1] bg-[#FAF7EE] px-2.5 text-xs font-mono font-semibold text-[#1C1917]"
+              />
+              <button
+                type="submit"
+                className="min-h-[38px] px-3 rounded-lg bg-[#14532D] text-white text-xs font-bold inline-flex items-center gap-1 shrink-0"
+              >
+                <Check className="w-3.5 h-3.5" />
+                Save
+              </button>
+            </div>
+            {linkError && (
+              <div className="text-[11px] font-bold text-[#991B1B]">{linkError}</div>
+            )}
           </form>
-        ) : (
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
+        )}
+
+        {/* Mic + Text Input Fallback + Send */}
+        <form onSubmit={handleFormSubmit} className="flex items-end gap-2">
+          <button
+            type="button"
+            onClick={toggleBrowserMic}
+            disabled={isProcessing}
+            aria-label={isListening ? 'Stop voice recognition' : 'Start browser microphone'}
+            title={
+              speechAvailable
+                ? 'Speak using Chrome Web Speech API'
+                : 'Browser speech recognition unavailable — use text box beside'
+            }
+            className={`h-[56px] min-w-[52px] px-2.5 rounded-xl font-bold text-[11px] flex flex-col items-center justify-center gap-0.5 shrink-0 transition-colors ${
+              isListening
+                ? 'bg-[#DC2626] text-white shadow-[0_0_0_3px_#FECACA]'
+                : speechAvailable
+                ? 'bg-[#14532D] text-white shadow-[0_3px_0_0_#003B1B]'
+                : 'bg-[#E2E8F0] text-[#475569] border border-[#CBD5E1]'
+            }`}
+          >
+            {isListening ? (
+              <>
+                <Square className="w-4 h-4 fill-current" />
+                <span>Stop</span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-4 h-4" />
+                <span>{speechAvailable ? 'Mic' : 'No Mic'}</span>
+              </>
+            )}
+          </button>
+
+          <div className="flex-1 relative">
+            <textarea
+              ref={inputRef}
+              rows={2}
+              value={textInput}
+              onChange={handleChange}
+              onKeyDown={handleKeyDown}
               disabled={isProcessing}
-              onClick={onToggleListen}
-              className={`flex-1 h-[56px] rounded-full px-5 flex items-center justify-between transition-all font-bold text-white ${
-                isListening
-                  ? 'bg-[#15803D] shadow-[0_0_0_4px_#BBF7D0,0_6px_16px_-2px_rgba(20,83,45,0.25)]'
-                  : 'bg-[#14532D] shadow-[0_3px_0_0_#003B1B] active:scale-[0.99]'
-              } disabled:opacity-60`}
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                {isProcessing ? (
-                  <Loader2 className="w-5 h-5 animate-spin shrink-0" />
-                ) : isListening ? (
-                  <Square className="w-5 h-5 fill-current shrink-0" />
-                ) : (
-                  <Mic className="w-5 h-5 shrink-0" />
-                )}
-                <div className="text-left leading-tight truncate">
-                  <div className="text-sm font-bold truncate">
-                    {isProcessing
-                      ? 'ಅರ್ಥಮಾಡಿಕೊಳ್ಳುತ್ತಿದೆ...'
-                      : isListening
-                      ? 'ಕೇಳುತ್ತಿದೆ... ನಿಲ್ಲಿಸಲು ಒತ್ತಿ'
-                      : 'ಮಾತನಾಡಿ / Tap to Speak'}
-                  </div>
-                  <div className="text-[11px] font-medium text-[#BBF7D0] truncate">
-                    {isProcessing
-                      ? 'Extracting JSON...'
-                      : isListening
-                      ? 'Listening now'
-                      : 'Create · Correct · Confirm'}
-                  </div>
-                </div>
-              </div>
+              placeholder="Type or dictate mandi command (Kannada / Hindi / English)..."
+              className="w-full rounded-xl border-2 border-[#14532D] bg-white px-3 py-2 text-sm font-medium text-[#1C1917] placeholder:text-[#78716C] focus:outline-none focus:ring-2 focus:ring-[#BBF7D0] resize-none"
+            />
+          </div>
 
-              {isListening && (
-                <div className="flex items-center gap-1 h-5 shrink-0 ml-2">
-                  {[0.45, 0.85, 1, 0.65].map((mult, idx) => (
-                    <span
-                      key={idx}
-                      style={{
-                        height: `${Math.min(20, Math.max(5, vadLevel * 220 * mult))}px`,
-                      }}
-                      className="w-1.5 rounded-full bg-[#BBF7D0] transition-all duration-75"
-                    />
-                  ))}
-                </div>
-              )}
-            </button>
+          <button
+            type="submit"
+            disabled={isProcessing || !textInput.trim()}
+            aria-label="Parse dictated command"
+            className="h-[56px] min-w-[56px] px-3.5 rounded-xl bg-[#14532D] text-white font-bold text-xs flex flex-col items-center justify-center gap-0.5 shadow-[0_3px_0_0_#003B1B] disabled:opacity-50 shrink-0"
+          >
+            {isProcessing ? (
+              <Loader2 className="w-5 h-5 animate-spin" />
+            ) : (
+              <>
+                <Send className="w-4 h-4" />
+                <span>Send</span>
+              </>
+            )}
+          </button>
+        </form>
 
+        {micNotice && (
+          <div className="rounded-lg bg-[#FEF3C7] border border-[#D97706] px-2.5 py-1.5 text-[11px] font-bold text-[#92400E] flex items-center justify-between gap-2">
+            <span>{micNotice}</span>
             <button
               type="button"
-              onClick={() => setMode('wispr')}
-              className="h-[52px] px-3 rounded-full border border-[#CBD5E1] bg-white text-[#14532D] text-xs font-bold flex items-center gap-1 whitespace-nowrap"
+              onClick={() => setMicNotice(null)}
+              aria-label="Dismiss mic notice"
+              className="p-0.5 shrink-0"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              Wispr
+              <X className="w-3 h-3" />
             </button>
           </div>
         )}
 
-        {/* Raw Error Box Under Mic / Dictation */}
+        {/* Raw Error Box Under Dictation */}
         {rawError && (
           <div
             role="alert"

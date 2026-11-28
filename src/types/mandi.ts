@@ -11,6 +11,7 @@ export interface MerchantSettings {
   cessPercent: number;
   warningThresholdPercent: number;
   cropCommissions: Record<string, number>;
+  wisprFlowUrl?: string;
 }
 
 export interface BuyerRecord {
@@ -48,6 +49,8 @@ export interface BillRecord {
   buyer_hamali?: number;
   hamali_payer?: 'farmer' | 'buyer' | 'none';
   tuka: number;
+  other_deductions?: number;
+  dalali_override_amount?: number | null;
   advance_today: number;
   earlier_advance_to_deduct: number;
   earlier_advance_recovered: number;
@@ -86,6 +89,7 @@ export interface BillMath {
   hamali: number;
   buyer_hamali: number;
   tuka: number;
+  other_deductions: number;
   advance_today: number;
   earlier_advance_recovered: number;
   deductions: number;
@@ -154,6 +158,8 @@ export interface ParsedVoiceResponse {
   buyer_hamali?: number | null;
   hamali_payer?: 'farmer' | 'buyer' | 'none' | null;
   tuka?: number | null;
+  other_deductions?: number | null;
+  dalali_amount?: number | null;
   advance_today?: number | null;
   earlier_advance_to_deduct?: number | null;
   payment_mode?: string | null;
@@ -165,4 +171,6 @@ export interface ParsedVoiceResponse {
   confidence_low: boolean;
   low_confidence_fields?: string[];
   one_time_commission_override?: boolean | null;
+  keyMissing?: boolean;
+  message?: string;
 }

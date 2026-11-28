@@ -17,8 +17,8 @@ const KEYS = {
 };
 
 export const DEFAULT_SETTINGS: MerchantSettings = {
-  onboarded: false,
-  shopName: '',
+  onboarded: true,
+  shopName: 'APMC Commission Agent',
   licenseNumber: '',
   yardName: '',
   commissionType: 'percent',
@@ -27,7 +27,18 @@ export const DEFAULT_SETTINGS: MerchantSettings = {
   cessPercent: 0.6,
   warningThresholdPercent: 5,
   cropCommissions: {},
+  wisprFlowUrl: '',
 };
+
+export function normalizeWisprFlowUrl(raw?: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (/^(javascript|data|vbscript|file):/i.test(trimmed)) return '';
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return /^(https?|wisprflow|shortcuts|intent):/i.test(trimmed) ? trimmed : '';
+  }
+  return `https://${trimmed}`;
+}
 
 export function loadSettings(): MerchantSettings {
   try {

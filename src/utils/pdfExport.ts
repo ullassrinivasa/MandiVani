@@ -127,10 +127,11 @@ export function downloadSingleBillPdf(
   const combinedFee = round2(Math.max(dallali, cess));
   const hamali = Number(bill.hamali || 0);
   const tuka = Number(bill.tuka || 0);
+  const otherDed = Number(bill.other_deductions || 0);
   const earlierRec = Number(bill.earlier_advance_recovered || 0);
   const advToday = Number(bill.advance_today || 0);
   const deductions = Number(
-    bill.deductions ?? round2(combinedFee + hamali + tuka + earlierRec + advToday)
+    bill.deductions ?? round2(combinedFee + hamali + tuka + otherDed + earlierRec + advToday)
   );
   const net = Number(bill.net ?? round2(gross - deductions));
 
@@ -157,6 +158,22 @@ export function downloadSingleBillPdf(
     cess > 0 ? ` (incl. APMC Cess ${money(cess)})` : ''
   }`;
 
+  const tallyRows: Array<[string, string]> = [
+    ['Gross Crop Value', money(gross)],
+    [dallaliLabel, `-${money(combinedFee)}`],
+    ['Hamali (Farmer, Optional)', `-${money(hamali)}`],
+    ['Tuka / Tulai (Weighing)', `-${money(tuka)}`],
+    ...(otherDed > 0 ? [['Other Deductions', `-${money(otherDed)}`] as [string, string]] : []),
+    ['Earlier Advance Recovered', `-${money(earlierRec)}`],
+    ['Advance Given Today', `-${money(advToday)}`],
+    ['Total Deductions', `-${money(deductions)}`],
+  ];
+  const netRowIndex = tallyRows.length;
+  tallyRows.push(['NET PAYOUT TO FARMER', money(net)]);
+  if (Number(bill.buyer_hamali || 0) > 0) {
+    tallyRows.push(['Buyer Hamali (Optional, Paid by Buyer)', money(bill.buyer_hamali)]);
+  }
+
   autoTable(doc, {
     startY: afterCropY,
     theme: 'grid',
@@ -164,21 +181,9 @@ export function downloadSingleBillPdf(
     headStyles: { fillColor: [240, 253, 244], textColor: [20, 83, 45] },
     columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
     head: [['Deductions & Farmer Settlement Tally', 'Amount (INR)']],
-    body: [
-      ['Gross Crop Value', money(gross)],
-      [dallaliLabel, `-${money(combinedFee)}`],
-      ['Hamali (Farmer, Optional)', `-${money(hamali)}`],
-      ['Tuka (Weighing)', `-${money(tuka)}`],
-      ['Earlier Advance Recovered', `-${money(earlierRec)}`],
-      ['Advance Given Today', `-${money(advToday)}`],
-      ['Total Deductions', `-${money(deductions)}`],
-      ['NET PAYOUT TO FARMER', money(net)],
-      ...(Number(bill.buyer_hamali || 0) > 0
-        ? [['Buyer Hamali (Optional, Paid by Buyer)', money(bill.buyer_hamali)]]
-        : []),
-    ],
+    body: tallyRows,
     didParseCell: (data) => {
-      if (data.row.index === 7) {
+      if (data.row.index === netRowIndex) {
         data.cell.styles.fillColor = [220, 252, 231];
         data.cell.styles.textColor = [20, 83, 45];
         data.cell.styles.fontStyle = 'bold';

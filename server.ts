@@ -2,14 +2,18 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import app, { ensureModelsDiscovered } from './api/index.js';
+import app, { ensureModelsDiscovered } from './api/index.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
-  await ensureModelsDiscovered();
+  try {
+    await ensureModelsDiscovered();
+  } catch {
+    console.log('Gemini key not set, AI parsing disabled');
+  }
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

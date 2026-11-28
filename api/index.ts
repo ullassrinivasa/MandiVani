@@ -1,23 +1,26 @@
 import 'dotenv/config';
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { GoogleGenAI } from '@google/genai';
 
 const app = express();
 app.use(express.json({ limit: '15mb' }));
 
-const MISSING_KEY_MESSAGE =
-  'GEMINI_API_KEY is not configured on the server. Add GEMINI_API_KEY in Vercel Project Settings > Environment Variables and redeploy (or check Settings > Secrets).';
+const KEY_MISSING_MESSAGE = 'Gemini key not set, using offline parser';
 
 let cachedKey = '';
-let cachedAi = null;
+let cachedAi: GoogleGenAI | null = null;
 
-function getAiClient() {
-  const key = (
+function getConfiguredApiKey(): string {
+  return (
     process.env.GEMINI_API_KEY ||
     process.env.GOOGLE_API_KEY ||
     process.env.GOOGLE_GEMINI_API_KEY ||
     ''
   ).trim();
+}
+
+function getAiClient(): GoogleGenAI | null {
+  const key = getConfiguredApiKey();
   if (!key) {
     cachedKey = '';
     cachedAi = null;
@@ -38,12 +41,12 @@ function getAiClient() {
 }
 
 let MODEL = '';
-let DISCOVERED_MODELS = [];
-let FLASH_CANDIDATES = [];
-let MODEL_DISCOVERY_ERROR = null;
-let discoveryPromise = null;
+let DISCOVERED_MODELS: string[] = [];
+let FLASH_CANDIDATES: string[] = [];
+let MODEL_DISCOVERY_ERROR: string | null = null;
+let discoveryPromise: Promise<void> | null = null;
 
-function parseModelVersionScore(name) {
+function parseModelVersionScore(name: string): number {
   const clean = name.toLowerCase();
   const verMatch = clean.match(/gemini-(\d+)(?:\.(\d+))?/);
   const major = verMatch ? Number(verMatch[1]) : 0;
@@ -53,7 +56,7 @@ function parseModelVersionScore(name) {
   return major * 100 + minor * 10 + nonLiteBonus + previewPenalty;
 }
 
-function isEligibleFlashModel(name, supportedActions) {
+function isEligibleFlashModel(name: string, supportedActions?: string[]): boolean {
   const lower = name.toLowerCase();
   if (!lower.includes('flash')) return false;
   if (lower.includes('2.5') || lower.includes('2.0') || lower.includes('1.5')) return false;
@@ -73,11 +76,19 @@ function isEligibleFlashModel(name, supportedActions) {
   return actions.length === 0 || actions.includes('generateContent');
 }
 
-function formatGeminiError(err) {
-  const e = err || {};
+interface FormattedGeminiError {
+  code: unknown;
+  status: unknown;
+  message: string;
+  raw: string;
+}
+
+function formatGeminiError(err: unknown): FormattedGeminiError {
+  const e = (err && typeof err === 'object' ? err : {}) as Record<string, unknown>;
   const code = e.code ?? null;
   const status = e.status ?? null;
-  const message = e.message || String(err);
+  const message =
+    typeof e.message === 'string' && e.message.length > 0 ? e.message : String(err);
   return {
     code,
     status,
@@ -86,8 +97,8 @@ function formatGeminiError(err) {
   };
 }
 
-function isFallbackWorthyError(err) {
-  const e = err || {};
+function isFallbackWorthyError(err: unknown): boolean {
+  const e = (err && typeof err === 'object' ? err : {}) as Record<string, unknown>;
   const numStatus = Number(e.status);
   const numCode = Number(e.code);
   if (numStatus === 404 || numCode === 404 || numStatus === 503 || numCode === 503) {
@@ -97,7 +108,7 @@ function isFallbackWorthyError(err) {
   return /\b404\b|\b503\b|NOT_FOUND|not found|UNAVAILABLE/i.test(msg);
 }
 
-function stripCodeFences(raw) {
+function stripCodeFences(raw: string): string {
   return String(raw || '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
@@ -105,7 +116,7 @@ function stripCodeFences(raw) {
     .trim();
 }
 
-async function probeCandidate(candidate) {
+async function probeCandidate(candidate: string): Promise<boolean> {
   const ai = getAiClient();
   if (!ai) return false;
   try {
@@ -114,7 +125,7 @@ async function probeCandidate(candidate) {
         model: candidate,
         contents: 'Say OK',
       }),
-      new Promise((_, reject) =>
+      new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('probe-timeout')), 3500)
       ),
     ]);
@@ -124,58 +135,54 @@ async function probeCandidate(candidate) {
   }
 }
 
-async function discoverModels() {
+async function discoverModels(): Promise<void> {
   const ai = getAiClient();
   if (!ai) {
-    MODEL_DISCOVERY_ERROR = MISSING_KEY_MESSAGE;
-    return;
+    MODEL_DISCOVERY_ERROR = KEY_MISSING_MESSAGE;
+    throw new Error(KEY_MISSING_MESSAGE);
   }
-  try {
-    const pager = await ai.models.list();
-    const allNames = [];
-    const candidates = [];
+  const pager = await ai.models.list();
+  const allNames: string[] = [];
+  const candidates: string[] = [];
 
-    for await (const m of pager) {
-      const cleanName = String(m.name || '').replace(/^models\//, '');
-      if (!cleanName) continue;
-      allNames.push(cleanName);
-      if (isEligibleFlashModel(cleanName, m.supportedActions)) {
-        candidates.push(cleanName);
-      }
+  for await (const m of pager) {
+    const cleanName = String(m.name || '').replace(/^models\//, '');
+    if (!cleanName) continue;
+    allNames.push(cleanName);
+    if (isEligibleFlashModel(cleanName, m.supportedActions)) {
+      candidates.push(cleanName);
     }
-
-    candidates.sort((a, b) => parseModelVersionScore(b) - parseModelVersionScore(a));
-    DISCOVERED_MODELS = allNames;
-
-    // Probe top candidates in parallel so MODEL is immediately a responsive flash model
-    const probeResults = await Promise.all(
-      candidates.slice(0, 6).map(async (name) => ({
-        name,
-        ok: await probeCandidate(name),
-      }))
-    );
-
-    const healthy = probeResults.filter((r) => r.ok).map((r) => r.name);
-    const remaining = candidates.filter((c) => !healthy.includes(c));
-    FLASH_CANDIDATES = [...healthy, ...remaining];
-    MODEL = FLASH_CANDIDATES[0] || '';
-
-    MODEL_DISCOVERY_ERROR = FLASH_CANDIDATES.length
-      ? null
-      : `No non-2.5 flash models supporting generateContent found in list (${allNames.length} models returned).`;
-
-    console.log('[MandiVani] ai.models.list() found:', allNames.length, 'models');
-    console.log('[MandiVani] Responsive flash models:', healthy);
-    console.log('[MandiVani] Selected MODEL:', MODEL);
-  } catch (err) {
-    const formatted = formatGeminiError(err);
-    MODEL_DISCOVERY_ERROR = `ai.models.list() failed: ${formatted.message}`;
-    console.error('[MandiVani] Model discovery failed:', formatted);
   }
+
+  candidates.sort((a, b) => parseModelVersionScore(b) - parseModelVersionScore(a));
+  DISCOVERED_MODELS = allNames;
+
+  const probeResults = await Promise.all(
+    candidates.slice(0, 6).map(async (name) => ({
+      name,
+      ok: await probeCandidate(name),
+    }))
+  );
+
+  const healthy = probeResults.filter((r) => r.ok).map((r) => r.name);
+  const remaining = candidates.filter((c) => !healthy.includes(c));
+  FLASH_CANDIDATES = [...healthy, ...remaining];
+  MODEL = FLASH_CANDIDATES[0] || '';
+
+  MODEL_DISCOVERY_ERROR = FLASH_CANDIDATES.length
+    ? null
+    : `No non-2.5 flash models supporting generateContent found in list (${allNames.length} models returned).`;
+
+  console.log('[MandiVani] ai.models.list() found:', allNames.length, 'models');
+  console.log('[MandiVani] Responsive flash models:', healthy);
+  console.log('[MandiVani] Selected MODEL:', MODEL);
 }
 
-export async function ensureModelsDiscovered() {
-  if (DISCOVERED_MODELS.length > 0 && MODEL && getAiClient()) return;
+export async function ensureModelsDiscovered(): Promise<void> {
+  if (!getAiClient()) {
+    throw new Error(KEY_MISSING_MESSAGE);
+  }
+  if (DISCOVERED_MODELS.length > 0 && MODEL) return;
   if (!discoveryPromise) {
     discoveryPromise = discoverModels().finally(() => {
       discoveryPromise = null;
@@ -184,10 +191,14 @@ export async function ensureModelsDiscovered() {
   await discoveryPromise;
 }
 
-async function callGenerateContentWithFallback(params) {
+async function callGenerateContentWithFallback(params: {
+  contents: unknown;
+  systemInstruction?: string;
+  responseMimeType?: string;
+}): Promise<{ text: string; usedModel: string }> {
   const ai = getAiClient();
   if (!ai) {
-    throw new Error(MISSING_KEY_MESSAGE);
+    throw new Error(KEY_MISSING_MESSAGE);
   }
 
   await ensureModelsDiscovered();
@@ -200,21 +211,21 @@ async function callGenerateContentWithFallback(params) {
     throw new Error(MODEL_DISCOVERY_ERROR || 'No eligible flash model available.');
   }
 
-  let lastErr = null;
-  const attemptErrors = [];
+  let lastErr: unknown = null;
+  const attemptErrors: string[] = [];
 
   for (const candidate of modelsToTry) {
     try {
       const response = await Promise.race([
         ai.models.generateContent({
           model: candidate,
-          contents: params.contents,
+          contents: params.contents as Parameters<typeof ai.models.generateContent>[0]['contents'],
           config: {
             ...(params.systemInstruction ? { systemInstruction: params.systemInstruction } : {}),
             ...(params.responseMimeType ? { responseMimeType: params.responseMimeType } : {}),
           },
         }),
-        new Promise((_, reject) =>
+        new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error(`Timeout after 15000ms on ${candidate}`)), 15000)
         ),
       ]);
@@ -242,8 +253,8 @@ async function callGenerateContentWithFallback(params) {
   const combined = new Error(attemptErrors.join(' | '));
   if (lastErr && typeof lastErr === 'object') {
     Object.assign(combined, {
-      status: lastErr.status,
-      code: lastErr.code,
+      status: (lastErr as Record<string, unknown>).status,
+      code: (lastErr as Record<string, unknown>).code,
     });
   }
   throw combined;
@@ -266,20 +277,21 @@ Kalaburagi (ಕಲಬುರಗಿ), Bidar (ಬೀದರ್), Raichur (ರಾಯ�
 
 const MANDI_SYSTEM_INSTRUCTION = `
 You are MandiVani's structured voice/text extractor for Karnataka APMC wholesale yards (Mandis).
-Users speak or dictate via Wispr Flow in Kannada, English, or Kanglish.
+Users speak or dictate via Wispr Flow / Chrome Speech / text in Kannada, English, Hindi, or code-switched Kanglish.
 Return PURE JSON ONLY. Never perform arithmetic or totals.
 
 VOCABULARY:
-- moote / ಚೀಲ = bags (integer)
-- araju rate / ಹರಾಜು ದರ = auction rate per quintal in INR
-- dallali / ದಲ್ಲಾಳಿ = commission
+- moote / ಚೀಲ / bori = bags (integer)
+- araju rate / ಹರಾಜು ದರ / bhav = auction rate per quintal in INR
+- dallali / dalali / ದಲ್ಲಾಳಿ = commission
 - hamali / ಹಮಾಲಿ = loading charges in INR
-- tuka / ತೂಕ = weighing charges in INR
+- tuka / tulai / ತೂಕ = weighing charges in INR
+- other_deductions / itara / kharch = other deductions in INR
 - advance / ಮುಂಗಡ = advance cash
 - cess / ಸೆಸ್ = APMC cess
 - lot / ಲಾಟ್ = lot number (string)
 - ooru / halli / ಊರು = village
-- Crops: eerulli / ಈರುಳ್ಳಿ = Onion, tomato = Tomato, batate / ಬಟಾಟೆ = Potato, ragi / ರಾಗಿ = Ragi, adike / ಅಡಿಕೆ = Arecanut, menasinakayi = Chilli, jola = Maize, shenga = Groundnut, tur = Tur Dal, bhatta = Paddy.
+- Crops: eerulli / ಈರುಳ್ಳಿ / pyaz = Onion, tomato = Tomato, batate / ಬಟಾಟೆ / aloo = Potato, ragi / ರಾಗಿ = Ragi, adike / ಅಡಿಕೆ = Arecanut, menasinakayi / mirchi = Chilli, jola / makka = Maize, shenga = Groundnut, tur = Tur Dal, bhatta = Paddy.
 - Kannada numbers: "saavira entnoora aivattu" = 1850, "eradu saavira" = 2000, "hadinaidu saavira" = 15000, etc.
 
 KARNATAKA VILLAGES:
@@ -311,6 +323,7 @@ Return a single JSON object with EXACTLY these keys (use null when not mentioned
   "buyer_hamali": number | null,
   "hamali_payer": "farmer" | "buyer" | "none" | null,
   "tuka": number | null,
+  "other_deductions": number | null,
   "advance_today": number | null,
   "earlier_advance_to_deduct": number | null,
   "payment_mode": string | null,
@@ -337,23 +350,56 @@ RULES:
 - Never guess unclear numbers; set confidence_low: true if uncertain.
 `.trim();
 
-app.get('/api/gemini/models', async (_req, res) => {
-  await ensureModelsDiscovered();
-  return res.json({
-    model: MODEL,
-    flashCandidates: FLASH_CANDIDATES,
-    allModels: DISCOVERED_MODELS,
-    error: MODEL_DISCOVERY_ERROR,
-  });
+app.get('/api/gemini/models', async (_req: Request, res: Response) => {
+  if (!getAiClient()) {
+    return res.json({
+      keyMissing: true,
+      message: KEY_MISSING_MESSAGE,
+      model: '',
+      flashCandidates: [],
+      allModels: [],
+      error: null,
+    });
+  }
+  try {
+    await ensureModelsDiscovered();
+    return res.json({
+      keyMissing: false,
+      model: MODEL,
+      flashCandidates: FLASH_CANDIDATES,
+      allModels: DISCOVERED_MODELS,
+      error: MODEL_DISCOVERY_ERROR,
+    });
+  } catch (err) {
+    const formatted = formatGeminiError(err);
+    return res.json({
+      keyMissing: false,
+      model: MODEL,
+      flashCandidates: FLASH_CANDIDATES,
+      allModels: DISCOVERED_MODELS,
+      error: formatted.message,
+    });
+  }
 });
 
-app.post('/api/gemini/test', async (_req, res) => {
+app.post('/api/gemini/test', async (_req: Request, res: Response) => {
+  if (!getAiClient()) {
+    return res.json({
+      ok: false,
+      keyMissing: true,
+      message: KEY_MISSING_MESSAGE,
+      model: '',
+      allModels: [],
+      flashCandidates: [],
+    });
+  }
   try {
     const { text, usedModel } = await callGenerateContentWithFallback({
       contents: 'Say OK',
     });
     return res.json({
       ok: true,
+      keyMissing: false,
       model: usedModel,
       reply: text,
       allModels: DISCOVERED_MODELS,
@@ -371,10 +417,17 @@ app.post('/api/gemini/test', async (_req, res) => {
   }
 });
 
-app.post('/api/parse-voice', async (req, res) => {
+app.post('/api/parse-voice', async (req: Request, res: Response) => {
+  if (!getAiClient()) {
+    return res.json({
+      keyMissing: true,
+      message: KEY_MISSING_MESSAGE,
+    });
+  }
+
   try {
     const { audioBase64, mimeType, text, context } = req.body ?? {};
-    const parts = [];
+    const parts: Array<Record<string, unknown>> = [];
 
     const contextNote = context
       ? `Current Context JSON (for reference during updates): ${JSON.stringify(context)}`
@@ -428,10 +481,17 @@ app.post('/api/parse-voice', async (req, res) => {
   }
 });
 
-app.post('/api/parse-onboarding', async (req, res) => {
+app.post('/api/parse-onboarding', async (req: Request, res: Response) => {
+  if (!getAiClient()) {
+    return res.json({
+      keyMissing: true,
+      message: KEY_MISSING_MESSAGE,
+    });
+  }
+
   try {
     const { audioBase64, mimeType, text } = req.body ?? {};
-    const parts = [];
+    const parts: Array<Record<string, unknown>> = [];
 
     if (typeof audioBase64 === 'string' && audioBase64.length > 0) {
       parts.push({
@@ -512,7 +572,7 @@ app.post('/api/parse-onboarding', async (req, res) => {
 });
 
 // Google Sheets Sync Proxy (optional)
-app.post('/api/sync/sheets', async (req, res) => {
+app.post('/api/sync/sheets', async (req: Request, res: Response) => {
   const { items } = req.body ?? {};
   if (!Array.isArray(items) || items.length === 0) {
     return res.status(400).json({ error: 'No sync items provided' });
@@ -546,13 +606,15 @@ app.post('/api/sync/sheets', async (req, res) => {
 });
 
 // Ensure unknown /api/* requests and JSON body parse failures always return structured JSON
-app.use('/api', (_req, res) => {
+app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API route not found.' });
 });
 
-app.use((err, _req, res, _next) => {
+app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
   const formatted = formatGeminiError(err);
-  const status = typeof err?.status === 'number' ? err.status : 500;
+  const rawStatus =
+    err && typeof err === 'object' ? (err as Record<string, unknown>).status : undefined;
+  const status = typeof rawStatus === 'number' ? rawStatus : 500;
   res.status(status).json({
     error: formatted.message,
     details: formatted,

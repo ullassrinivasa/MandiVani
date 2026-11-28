@@ -95,6 +95,7 @@ export function buildLedgerCsv(bills: BillRecord[]): string {
     'Hamali (Farmer, INR)',
     'Hamali (Buyer, INR)',
     'Tuka (INR)',
+    'Other Deductions (INR)',
     'Advance Today (INR)',
     'Earlier Advance Recovered (INR)',
     'Total Deductions (INR)',
@@ -128,6 +129,7 @@ export function buildLedgerCsv(bills: BillRecord[]): string {
     round2(Number(b.hamali) || 0),
     round2(Number(b.buyer_hamali) || 0),
     round2(Number(b.tuka) || 0),
+    round2(Number(b.other_deductions) || 0),
     round2(Number(b.advance_today) || 0),
     round2(Number(b.earlier_advance_recovered) || 0),
     round2(Number(b.deductions) || 0),
@@ -147,6 +149,9 @@ export function buildLedgerCsv(bills: BillRecord[]): string {
   const totalHamali = round2(bills.reduce((s, b) => s + (Number(b.hamali) || 0), 0));
   const totalBuyerHamali = round2(bills.reduce((s, b) => s + (Number(b.buyer_hamali) || 0), 0));
   const totalTuka = round2(bills.reduce((s, b) => s + (Number(b.tuka) || 0), 0));
+  const totalOtherDeductions = round2(
+    bills.reduce((s, b) => s + (Number(b.other_deductions) || 0), 0)
+  );
   const totalAdvanceToday = round2(bills.reduce((s, b) => s + (Number(b.advance_today) || 0), 0));
   const totalEarlierRecovered = round2(
     bills.reduce((s, b) => s + (Number(b.earlier_advance_recovered) || 0), 0)
@@ -176,6 +181,7 @@ export function buildLedgerCsv(bills: BillRecord[]): string {
     totalHamali,
     totalBuyerHamali,
     totalTuka,
+    totalOtherDeductions,
     totalAdvanceToday,
     totalEarlierRecovered,
     totalDeductions,
@@ -677,31 +683,41 @@ export function computeBillMath(
   const comm = resolveCommissionForBill(bill, settings);
 
   const gross = round2(weight * rate);
-  const dallali =
-    comm.type === 'flat_per_quintal'
-      ? round2(comm.rate * weight)
-      : round2(gross * (comm.rate / 100));
+  const hasExplicitDalaliAmount =
+    bill.dalali_override_amount !== null && bill.dalali_override_amount !== undefined;
+  const dallali = hasExplicitDalaliAmount
+    ? round2(Math.max(0, Number(bill.dalali_override_amount)))
+    : comm.type === 'flat_per_quintal'
+    ? round2(comm.rate * weight)
+    : round2(gross * (comm.rate / 100));
 
   const cess = round2(gross * (comm.cessPercent / 100));
   const combinedDallaliAndCess = round2(Math.max(dallali, cess));
   const hamali = round2(Number(bill.hamali) || 0);
   const buyer_hamali = round2(Number(bill.buyer_hamali) || 0);
   const tuka = round2(Number(bill.tuka) || 0);
+  const other_deductions = round2(Number(bill.other_deductions) || 0);
   const advance_today = round2(Number(bill.advance_today) || 0);
   const earlier_advance_recovered = round2(Number(bill.earlier_advance_recovered) || 0);
 
   // APMC Cess is included within the Dallali fee (never double-deducted)
   const deductions = round2(
-    combinedDallaliAndCess + hamali + tuka + advance_today + earlier_advance_recovered
+    combinedDallaliAndCess +
+      hamali +
+      tuka +
+      other_deductions +
+      advance_today +
+      earlier_advance_recovered
   );
   const net = round2(gross - deductions);
   const balance_remaining = round2(earlierBalance - earlier_advance_recovered);
 
   const cessSuffix = comm.cessPercent > 0 ? ` incl. ${comm.cessPercent}% APMC Cess` : '';
-  const dallaliAttribution =
-    comm.type === 'flat_per_quintal'
-      ? `Dallali ₹${comm.rate}/Qtl${cessSuffix} (rate set by ${comm.shopName})`
-      : `Dallali ${comm.rate}%${cessSuffix} (rate set by ${comm.shopName})`;
+  const dallaliAttribution = hasExplicitDalaliAmount
+    ? `Dallali ₹${formatINR(combinedDallaliAndCess)} (flat override · ${comm.shopName})`
+    : comm.type === 'flat_per_quintal'
+    ? `Dallali ₹${comm.rate}/Qtl${cessSuffix} (rate set by ${comm.shopName})`
+    : `Dallali ${comm.rate}%${cessSuffix} (rate set by ${comm.shopName})`;
 
   let splitPer100 = {
     farmer: 0,
@@ -712,7 +728,7 @@ export function computeBillMath(
 
   if (gross > 0) {
     const dPct = Math.max(0, (combinedDallaliAndCess / gross) * 100);
-    const ylPct = Math.max(0, ((hamali + tuka) / gross) * 100);
+    const ylPct = Math.max(0, ((hamali + tuka + other_deductions) / gross) * 100);
     const advPct = Math.max(0, ((advance_today + earlier_advance_recovered) / gross) * 100);
     const farmerPct = Math.max(0, 100 - dPct - ylPct - advPct);
     splitPer100 = {
@@ -732,6 +748,7 @@ export function computeBillMath(
     hamali,
     buyer_hamali,
     tuka,
+    other_deductions,
     advance_today,
     earlier_advance_recovered,
     deductions,
@@ -744,6 +761,57 @@ export function computeBillMath(
     shop_name_snapshot: comm.shopName,
     dallali_attribution: dallaliAttribution,
     splitPer100,
+  };
+}
+
+export interface SettlementInput {
+  quantity: number;
+  rate: number;
+  dalali?: number;
+  hamali?: number;
+  tulai?: number;
+  cess?: number;
+  otherDeductions?: number;
+  advance?: number;
+}
+
+export interface SettlementResult {
+  gross: number;
+  dalali: number;
+  cess: number;
+  hamali: number;
+  tulai: number;
+  otherDeductions: number;
+  advance: number;
+  totalDeductions: number;
+  net: number;
+}
+
+export function calculateSettlement(input: SettlementInput): SettlementResult {
+  const qty = Math.max(0, Number(input.quantity) || 0);
+  const rate = Math.max(0, Number(input.rate) || 0);
+  const gross = round2(qty * rate);
+  const dalali = round2(Math.max(0, Number(input.dalali) || 0));
+  const cess = round2(Math.max(0, Number(input.cess) || 0));
+  const effectiveDalaliAndCess = round2(Math.max(dalali, cess));
+  const hamali = round2(Math.max(0, Number(input.hamali) || 0));
+  const tulai = round2(Math.max(0, Number(input.tulai) || 0));
+  const otherDeductions = round2(Math.max(0, Number(input.otherDeductions) || 0));
+  const advance = round2(Math.max(0, Number(input.advance) || 0));
+  const totalDeductions = round2(
+    effectiveDalaliAndCess + hamali + tulai + otherDeductions + advance
+  );
+  const net = round2(gross - totalDeductions);
+  return {
+    gross,
+    dalali: effectiveDalaliAndCess,
+    cess,
+    hamali,
+    tulai,
+    otherDeductions,
+    advance,
+    totalDeductions,
+    net,
   };
 }
 
@@ -874,6 +942,9 @@ export function buildWhatsAppPattiMessage(bill: BillRecord & Partial<BillMath>):
       ? `• Buyer Hamali (Paid by Buyer): ₹${formatINR(bill.buyer_hamali)}`
       : '',
     `• Tuka (Weighing): -₹${formatINR(bill.tuka)}`,
+    Number(bill.other_deductions || 0) > 0
+      ? `• Other Deductions: -₹${formatINR(bill.other_deductions)}`
+      : '',
     `Already paid to you earlier: -₹${formatINR(bill.earlier_advance_recovered)}`,
     `Advance Today: -₹${formatINR(bill.advance_today)}`,
     `----------------------------`,
