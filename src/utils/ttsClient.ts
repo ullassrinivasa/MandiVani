@@ -30,10 +30,12 @@ export function formatMobileDigitByDigit(mobile: string | undefined): string {
 export function buildBillReadoutText(bill: BillRecord & BillMath): string {
   const mobileSpoken = formatMobileDigitByDigit(bill.mobile);
   const village = bill.village_kn || bill.village_en || 'ಊರು ದಾಖಲಾಗಿಲ್ಲ';
+  const cessNote =
+    bill.applied_cess_percent > 0 ? ` including ${bill.applied_cess_percent} percent APMC cess,` : '';
   const dallaliLine =
     bill.applied_commission_type === 'flat_per_quintal'
-      ? `Dallali ₹${bill.applied_commission_rate} per quintal, rate set by ${bill.shop_name_snapshot}, total ${bill.dallali} rupees.`
-      : `Dallali ${bill.applied_commission_rate} percent, rate set by ${bill.shop_name_snapshot}, ${bill.dallali} rupees.`;
+      ? `Dallali ₹${bill.applied_commission_rate} per quintal,${cessNote} rate set by ${bill.shop_name_snapshot}, total ${bill.dallali} rupees.`
+      : `Dallali ${bill.applied_commission_rate} percent,${cessNote} rate set by ${bill.shop_name_snapshot}, ${bill.dallali} rupees.`;
 
   return [
     `${bill.farmer_name || 'ರೈತರು'}, ${village}.`,

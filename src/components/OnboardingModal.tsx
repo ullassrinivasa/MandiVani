@@ -424,6 +424,9 @@ export default function OnboardingModal({ initialSettings, onComplete }: Onboard
               />
             </div>
           </div>
+          <p className="text-[11px] text-[#57534E]">
+            APMC Cess (%) is included within your Dallali fee (not charged separately).
+          </p>
         </div>
 
         <button

@@ -13,6 +13,14 @@ export interface MerchantSettings {
   cropCommissions: Record<string, number>;
 }
 
+export interface BuyerRecord {
+  id: string;
+  company_name: string;
+  buyer_name: string;
+  mobile: string;
+  created_at: string;
+}
+
 export interface BillRecord {
   id: string;
   serial_number: string | null;
@@ -25,6 +33,10 @@ export interface BillRecord {
   mobile: string;
   crop: string;
   buyer: string;
+  buyer_id?: string | null;
+  buyer_company?: string;
+  buyer_mobile?: string;
+  sale_status?: 'Sold' | 'Not Sold';
   bags: number;
   gross_weight: number;
   tare: number;
@@ -33,6 +45,8 @@ export interface BillRecord {
   commission_override_rate: number | null;
   commission_override_type: CommissionType | null;
   hamali: number;
+  buyer_hamali?: number;
+  hamali_payer?: 'farmer' | 'buyer' | 'none';
   tuka: number;
   advance_today: number;
   earlier_advance_to_deduct: number;
@@ -70,6 +84,7 @@ export interface BillMath {
   dallali: number;
   cess: number;
   hamali: number;
+  buyer_hamali: number;
   tuka: number;
   advance_today: number;
   earlier_advance_recovered: number;
@@ -124,6 +139,9 @@ export interface ParsedVoiceResponse {
   mobile?: string | null;
   crop?: string | null;
   buyer?: string | null;
+  buyer_company?: string | null;
+  buyer_mobile?: string | null;
+  sale_status?: 'Sold' | 'Not Sold' | null;
   bags?: number | null;
   gross_weight?: number | null;
   tare?: number | null;
@@ -133,6 +151,8 @@ export interface ParsedVoiceResponse {
   commission_flat_per_quintal?: number | null;
   cess_percent?: number | null;
   hamali?: number | null;
+  buyer_hamali?: number | null;
+  hamali_payer?: 'farmer' | 'buyer' | 'none' | null;
   tuka?: number | null;
   advance_today?: number | null;
   earlier_advance_to_deduct?: number | null;

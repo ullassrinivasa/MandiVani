@@ -296,6 +296,9 @@ Return a single JSON object with EXACTLY these keys (use null when not mentioned
   "mobile": string | null,
   "crop": string | null,
   "buyer": string | null,
+  "buyer_company": string | null,
+  "buyer_mobile": string | null,
+  "sale_status": "Sold" | "Not Sold" | null,
   "bags": number | null,
   "gross_weight": number | null,
   "tare": number | null,
@@ -305,6 +308,8 @@ Return a single JSON object with EXACTLY these keys (use null when not mentioned
   "commission_flat_per_quintal": number | null,
   "cess_percent": number | null,
   "hamali": number | null,
+  "buyer_hamali": number | null,
+  "hamali_payer": "farmer" | "buyer" | "none" | null,
   "tuka": number | null,
   "advance_today": number | null,
   "earlier_advance_to_deduct": number | null,
@@ -324,6 +329,9 @@ RULES:
 - "cancel", "beda", "raddhu maadu" => intent: "cancel".
 - "This bill commission 3 percent" => intent: "update", commission_percent: 3, one_time_commission_override: true.
 - "Commission 2 percent maadu" => intent: "set_commission", commission_percent: 2.
+- If buyer/company is changed (e.g. "Change buyer to Lakshmi Traders" / "Lakshmi Traders ge maari"), intent: "update", sale_status: "Sold", populate buyer_company/buyer/buyer_mobile.
+- If "not sold" / "marata agilla" / "mark not sold" => intent: "update", sale_status: "Not Sold", buyer: null, buyer_company: null, buyer_mobile: null.
+- Hamali is optional: if "no hamali" / "hamali illa" => hamali: 0, hamali_payer: "none". If buyer pays hamali (e.g. "buyer hamali 300" / "hamali buyer kodtare 300") => buyer_hamali: 300, hamali: 0, hamali_payer: "buyer". If farmer pays (e.g. "hamali 300") => hamali: 300, hamali_payer: "farmer".
 - Only set commission_percent if explicitly spoken/typed; otherwise null.
 - For "update", ONLY populate the explicitly mentioned fields; leave all others null.
 - Never guess unclear numbers; set confidence_low: true if uncertain.

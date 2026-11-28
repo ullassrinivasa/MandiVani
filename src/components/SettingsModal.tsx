@@ -181,6 +181,9 @@ export default function SettingsModal({ settings, onSave, onClose }: SettingsMod
               />
             </div>
           </div>
+          <p className="text-[11px] text-[#57534E]">
+            APMC Cess (%) is included inside the Dallali fee (not deducted separately on top).
+          </p>
 
           <div className="rounded-xl bg-[#FAF7EE] border border-[#CBD5E1] p-3 space-y-2">
             <div className="text-xs font-bold text-[#14532D]">

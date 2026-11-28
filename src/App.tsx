@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import type {
   BillRecord,
+  BuyerRecord,
   MerchantSettings,
   ParsedVoiceResponse,
 } from './types/mandi';
@@ -18,12 +19,15 @@ import {
   getNextSerialNumber,
   loadAdvances,
   loadBills,
+  loadBuyers,
   loadSettings,
   loadSyncQueue,
   saveAdvances,
   saveBills,
+  saveBuyers,
   saveSettings,
   saveSyncQueue,
+  upsertBuyer,
 } from './utils/storage';
 import {
   computeBillMath,
@@ -54,7 +58,11 @@ function createEmptyDraft(): BillRecord {
     village_kn: '',
     mobile: '',
     crop: '',
+    buyer_id: null,
+    buyer_company: '',
     buyer: '',
+    buyer_mobile: '',
+    sale_status: 'Not Sold',
     bags: 0,
     gross_weight: 0,
     tare: 0,
@@ -63,6 +71,8 @@ function createEmptyDraft(): BillRecord {
     commission_override_rate: null,
     commission_override_type: null,
     hamali: 0,
+    buyer_hamali: 0,
+    hamali_payer: 'none',
     tuka: 0,
     advance_today: 0,
     earlier_advance_to_deduct: 0,
@@ -87,6 +97,7 @@ interface CommissionWarningPrompt {
 export default function App() {
   const [settings, setSettings] = useState<MerchantSettings>(() => loadSettings());
   const [bills, setBills] = useState<BillRecord[]>(() => loadBills());
+  const [buyers, setBuyers] = useState<BuyerRecord[]>(() => loadBuyers());
   const [advances, setAdvances] = useState(() => loadAdvances());
   const [syncQueue, setSyncQueue] = useState(() => loadSyncQueue());
 
@@ -122,6 +133,9 @@ export default function App() {
   } | null>(null);
   const [commissionWarningPrompt, setCommissionWarningPrompt] =
     useState<CommissionWarningPrompt | null>(null);
+  const [editBillSignal, setEditBillSignal] = useState<{ billId: string; nonce: number } | null>(
+    null
+  );
 
   const recorderRef = useRef<MandiVoiceRecorder | null>(null);
 
@@ -338,12 +352,18 @@ export default function App() {
         body: JSON.stringify({
           ...payload,
           context: {
-            hasActiveDraft:
-              !activeBill.locked && Boolean(activeBill.farmer_name || activeBill.lot_number),
+            hasActiveDraft: Boolean(
+              activeBill.farmer_name || activeBill.lot_number || activeBill.locked
+            ),
             activeBillSummary: {
+              serial_number: activeBill.serial_number,
+              locked: activeBill.locked,
               farmer_name: activeBill.farmer_name,
               lot_number: activeBill.lot_number,
               crop: activeBill.crop,
+              buyer_company: activeBill.buyer_company,
+              buyer: activeBill.buyer,
+              sale_status: activeBill.sale_status,
             },
             lockedBillsCount: bills.length,
           },
@@ -554,18 +574,9 @@ export default function App() {
       }
     }
 
-    // Create or Update active bill
-    if (activeBill.locked && p.intent === 'update') {
-      setStatusBanner({
-        type: 'error',
-        text: `Bill ${activeBill.serial_number} is locked and cannot be edited. Tap "New" to start a new Patti.`,
-      });
-      speakText('ಈ ಬಿಲ್ ಲಾಕ್ ಆಗಿದೆ, ಬದಲಾಯಿಸಲು ಸಾಧ್ಯವಿಲ್ಲ.', 'kn-IN');
-      return;
-    }
-
+    // Create or Update active bill (supports editing both drafts and locked bills with no reason needed)
     const baseBill: BillRecord =
-      p.intent === 'create' || activeBill.locked ? createEmptyDraft() : { ...activeBill };
+      p.intent === 'create' ? createEmptyDraft() : { ...activeBill };
 
     const changedFields: string[] = [];
     const applyIfPresent = <K extends keyof BillRecord>(field: K, val: BillRecord[K] | null | undefined) => {
@@ -589,13 +600,74 @@ export default function App() {
       baseBill.crop = normalizeCrop(p.crop);
       changedFields.push('crop');
     }
-    applyIfPresent('buyer', p.buyer);
+    if (p.sale_status === 'Not Sold') {
+      baseBill.sale_status = 'Not Sold';
+      baseBill.buyer_id = null;
+      baseBill.buyer_company = '';
+      baseBill.buyer = '';
+      baseBill.buyer_mobile = '';
+      changedFields.push('buyer');
+    } else {
+      if (p.buyer_company || p.buyer || p.buyer_mobile) {
+        // When switching buyer on an existing bill, clear stale buyer fields if new company/buyer is given
+        if (p.buyer_company) {
+          baseBill.buyer_id = null;
+          baseBill.buyer_company = p.buyer_company;
+          if (!p.buyer) baseBill.buyer = '';
+          if (!p.buyer_mobile) baseBill.buyer_mobile = '';
+        }
+        if (p.buyer) {
+          baseBill.buyer_id = null;
+          baseBill.buyer = p.buyer;
+        }
+        if (p.buyer_mobile) {
+          const cleanBuyerMob = String(p.buyer_mobile).replace(/\D/g, '').slice(-10);
+          if (cleanBuyerMob) {
+            baseBill.buyer_mobile = cleanBuyerMob;
+          }
+        }
+        const qCompany = String(baseBill.buyer_company || '').trim().toLowerCase();
+        const qBuyer = String(baseBill.buyer || '').trim().toLowerCase();
+        const qMob = String(baseBill.buyer_mobile || '').replace(/\D/g, '').slice(-10);
+        const matchedBuyer = buyers.find(
+          (b) =>
+            (qMob && b.mobile === qMob) ||
+            (qCompany && b.company_name.toLowerCase() === qCompany) ||
+            (qBuyer && b.buyer_name.toLowerCase() === qBuyer)
+        );
+        if (matchedBuyer) {
+          baseBill.buyer_id = matchedBuyer.id;
+          baseBill.buyer_company = baseBill.buyer_company || matchedBuyer.company_name;
+          baseBill.buyer = baseBill.buyer || matchedBuyer.buyer_name;
+          baseBill.buyer_mobile = baseBill.buyer_mobile || matchedBuyer.mobile;
+        }
+        baseBill.sale_status =
+          baseBill.buyer_company || baseBill.buyer ? 'Sold' : 'Not Sold';
+        changedFields.push('buyer');
+      }
+    }
     applyIfPresent('bags', p.bags);
     applyIfPresent('gross_weight', p.gross_weight);
     applyIfPresent('tare', p.tare);
     applyIfPresent('weight_quintals', p.weight_quintals);
     applyIfPresent('araju_rate', p.araju_rate);
-    applyIfPresent('hamali', p.hamali);
+    if (p.hamali_payer === 'buyer' || (p.buyer_hamali !== null && p.buyer_hamali !== undefined)) {
+      const bHamali = Number(p.buyer_hamali ?? p.hamali ?? 0);
+      baseBill.buyer_hamali = Math.max(0, bHamali);
+      baseBill.hamali = 0;
+      baseBill.hamali_payer = bHamali > 0 ? 'buyer' : 'none';
+      changedFields.push('hamali');
+    } else if (p.hamali_payer === 'none' || p.hamali === 0) {
+      baseBill.hamali = 0;
+      baseBill.buyer_hamali = 0;
+      baseBill.hamali_payer = 'none';
+      changedFields.push('hamali');
+    } else if (p.hamali !== null && p.hamali !== undefined && Number(p.hamali) > 0) {
+      baseBill.hamali = Number(p.hamali);
+      baseBill.buyer_hamali = 0;
+      baseBill.hamali_payer = 'farmer';
+      changedFields.push('hamali');
+    }
     applyIfPresent('tuka', p.tuka);
     applyIfPresent('advance_today', p.advance_today);
     if (p.earlier_advance_to_deduct !== null && p.earlier_advance_to_deduct !== undefined) {
@@ -611,6 +683,21 @@ export default function App() {
         baseBill.commission_override_rate = Number(overrideRate);
         baseBill.commission_override_type = 'percent';
         changedFields.push('commission_percent');
+      }
+
+      if (baseBill.locked && p.intent === 'update') {
+        const saved = persistUpdatedBill(baseBill);
+        if (changedFields.length > 0) {
+          triggerFlash(changedFields);
+          const firstField = changedFields[0];
+          const summaryUpdate = `${saved.serial_number || 'Bill'} updated (${firstField.replace('_', ' ')}). Net payout: ₹${formatINR(saved.net)}.`;
+          setStatusBanner({ type: 'success', text: summaryUpdate });
+          speakText(
+            `ಬದಲಾವಣೆ ಉಳಿಸಲಾಗಿದೆ. ಹೊಸ ನಿವ್ವಳ ಪಾವತಿ ${saved.net} ರೂಪಾಯಿ. ${summaryUpdate}`,
+            'kn-IN'
+          );
+        }
+        return;
       }
 
       setActiveBill(baseBill);
@@ -668,14 +755,284 @@ export default function App() {
     finalizeBillState(p.commission_percent);
   };
 
-  const handleConfirmBill = () => {
-    if (activeBill.locked) return;
+  const handleAddBuyer = (input: {
+    company_name: string;
+    buyer_name: string;
+    mobile: string;
+  }) => {
+    const { buyers: nextBuyers, buyer } = upsertBuyer(buyers, input);
+    setBuyers(nextBuyers);
+    saveBuyers(nextBuyers);
+    setStatusBanner({
+      type: 'success',
+      text: `Buyer saved: ${buyer.company_name} (${buyer.buyer_name})`,
+    });
+  };
 
-    if (!validation.isValid) {
-      const q = getNextTargetedQuestion(validation.missingFields, activeBill.farmer_name);
+  const persistUpdatedBill = (candidate: BillRecord): BillRecord => {
+    const prevBill = bills.find((b) => b.id === candidate.id);
+    const sold =
+      candidate.sale_status !== 'Not Sold' &&
+      Boolean(String(candidate.buyer_company || '').trim() || String(candidate.buyer || '').trim());
+
+    let resolvedBuyerId = candidate.buyer_id || null;
+    let resolvedCompany = String(candidate.buyer_company || '').trim();
+    let resolvedName = String(candidate.buyer || '').trim();
+    let resolvedMobile = String(candidate.buyer_mobile || '').replace(/\D/g, '').slice(-10);
+
+    if (sold) {
+      const res = upsertBuyer(buyers, {
+        id: resolvedBuyerId,
+        company_name: resolvedCompany || resolvedName,
+        buyer_name: resolvedName || resolvedCompany,
+        mobile: resolvedMobile,
+      });
+      setBuyers(res.buyers);
+      saveBuyers(res.buyers);
+      resolvedBuyerId = res.buyer.id;
+      resolvedCompany = res.buyer.company_name;
+      resolvedName = res.buyer.buyer_name;
+      resolvedMobile = res.buyer.mobile;
+    }
+
+    const fKey = getFarmerKey(candidate.farmer_name, candidate.village_en || candidate.village_kn);
+    const hasFarmerKey = Boolean(
+      candidate.farmer_name && (candidate.village_en || candidate.village_kn)
+    );
+    const currentAdvBal = hasFarmerKey ? Number(advances[fKey]?.balance || 0) : 0;
+    const prevSameFarmerRecovered =
+      prevBill &&
+      prevBill.locked &&
+      hasFarmerKey &&
+      getFarmerKey(prevBill.farmer_name, prevBill.village_en || prevBill.village_kn) === fKey
+        ? Number(prevBill.earlier_advance_recovered) || 0
+        : 0;
+    const effectiveEarlierBal = currentAdvBal + prevSameFarmerRecovered;
+
+    const nextMath = computeBillMath(candidate, settings, effectiveEarlierBal);
+    const finalBill: BillRecord = {
+      ...candidate,
+      ...nextMath,
+      buyer_id: sold ? resolvedBuyerId : null,
+      buyer_company: sold ? resolvedCompany : '',
+      buyer: sold ? resolvedName : '',
+      buyer_mobile: sold ? resolvedMobile : '',
+      sale_status: sold ? 'Sold' : 'Not Sold',
+    };
+
+    if (prevBill && prevBill.locked && hasFarmerKey) {
+      const nextRecovered = Number(finalBill.earlier_advance_recovered) || 0;
+      if (nextRecovered !== prevSameFarmerRecovered) {
+        const nextBal = Math.max(0, effectiveEarlierBal - nextRecovered);
+        const nextAdv = {
+          ...advances,
+          [fKey]: {
+            farmer_name: finalBill.farmer_name,
+            village: `${finalBill.village_kn} / ${finalBill.village_en}`,
+            balance: nextBal,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+        setAdvances(nextAdv);
+        saveAdvances(nextAdv);
+      }
+    }
+
+    const existsInBills = bills.some((b) => b.id === finalBill.id);
+    if (existsInBills || finalBill.locked) {
+      const nextBills = existsInBills
+        ? bills.map((b) => (b.id === finalBill.id ? finalBill : b))
+        : [finalBill, ...bills];
+      setBills(nextBills);
+      saveBills(nextBills);
+
+      if (finalBill.locked) {
+        const q = enqueueSyncItem({
+          type: 'bill',
+          data: finalBill as unknown as Record<string, unknown>,
+        });
+        setSyncQueue(q);
+        if (navigator.onLine) flushSyncQueue();
+      }
+    }
+
+    if (activeBill.id === finalBill.id) {
+      setActiveBill(finalBill);
+    }
+
+    return finalBill;
+  };
+
+  const handleUpdateHamali = (payload: {
+    hamali: number;
+    buyer_hamali: number;
+    hamali_payer: 'farmer' | 'buyer' | 'none';
+  }) => {
+    const updated: BillRecord = {
+      ...activeBill,
+      hamali: Math.max(0, Number(payload.hamali) || 0),
+      buyer_hamali: Math.max(0, Number(payload.buyer_hamali) || 0),
+      hamali_payer: payload.hamali_payer,
+    };
+    persistUpdatedBill(updated);
+    triggerFlash(['hamali']);
+  };
+
+  const handleAssignBuyerToBill = (
+    targetBillId: string | null,
+    payload: {
+      buyer_id?: string | null;
+      buyer_company: string;
+      buyer: string;
+      buyer_mobile: string;
+      sale_status: 'Sold' | 'Not Sold';
+    }
+  ) => {
+    const base =
+      (targetBillId && bills.find((b) => b.id === targetBillId)) ||
+      (targetBillId === activeBill.id || !targetBillId ? activeBill : null);
+    if (!base) return;
+
+    const updated: BillRecord = {
+      ...base,
+      buyer_id: payload.sale_status === 'Sold' ? payload.buyer_id || null : null,
+      buyer_company: payload.sale_status === 'Sold' ? payload.buyer_company.trim() : '',
+      buyer: payload.sale_status === 'Sold' ? payload.buyer.trim() : '',
+      buyer_mobile:
+        payload.sale_status === 'Sold'
+          ? payload.buyer_mobile.replace(/\D/g, '').slice(-10)
+          : '',
+      sale_status: payload.sale_status,
+    };
+
+    const saved = persistUpdatedBill(updated);
+    triggerFlash(['buyer']);
+    setStatusBanner({
+      type: 'success',
+      text:
+        saved.sale_status === 'Sold'
+          ? `Buyer updated (${saved.serial_number || `LOT #${saved.lot_number || '—'}`}): ${saved.buyer_company} (${saved.buyer})`
+          : `${saved.serial_number || `LOT #${saved.lot_number || '—'}`} marked as Not Sold.`,
+    });
+  };
+
+  const handleSaveBillEdits = (edits: Partial<BillRecord>) => {
+    const villageInput = edits.village_en ?? edits.village_kn ?? activeBill.village_en ?? activeBill.village_kn;
+    const matchedVillage = villageInput ? matchVillage(String(villageInput)) : { en: '', kn: '' };
+    const cropInput = edits.crop !== undefined ? normalizeCrop(String(edits.crop)) : activeBill.crop;
+
+    const updated: BillRecord = {
+      ...activeBill,
+      ...edits,
+      village_en: matchedVillage.en || edits.village_en || activeBill.village_en,
+      village_kn: matchedVillage.kn || edits.village_kn || activeBill.village_kn,
+      crop: cropInput,
+    };
+
+    const saved = persistUpdatedBill(updated);
+    triggerFlash(['farmer_name', 'lot_number', 'crop', 'buyer', 'weight_quintals', 'araju_rate', 'hamali']);
+    setStatusBanner({
+      type: 'success',
+      text: `${saved.serial_number || `LOT #${saved.lot_number || 'draft'}`} updated — Net Payout ₹${formatINR(saved.net)}.`,
+    });
+  };
+
+  const handleSaveDraft = () => {
+    if (activeBill.locked) return;
+    const hasContent = Boolean(
+      activeBill.farmer_name ||
+        activeBill.lot_number ||
+        activeBill.crop ||
+        activeBill.weight_quintals > 0 ||
+        activeBill.bags > 0 ||
+        activeBill.buyer_company ||
+        activeBill.buyer
+    );
+    if (!hasContent) {
+      setStatusBanner({
+        type: 'warn',
+        text: 'Speak or enter lot details before saving a draft to the ledger.',
+      });
+      return;
+    }
+
+    const sold =
+      activeBill.sale_status !== 'Not Sold' &&
+      Boolean(String(activeBill.buyer_company || '').trim() || String(activeBill.buyer || '').trim());
+
+    let draftBuyerId = activeBill.buyer_id || null;
+    let draftCompany = String(activeBill.buyer_company || '').trim();
+    let draftBuyerName = String(activeBill.buyer || '').trim();
+    let draftBuyerMobile = String(activeBill.buyer_mobile || '').replace(/\D/g, '').slice(-10);
+
+    if (sold) {
+      const res = upsertBuyer(buyers, {
+        id: draftBuyerId,
+        company_name: draftCompany || draftBuyerName,
+        buyer_name: draftBuyerName || draftCompany,
+        mobile: draftBuyerMobile,
+      });
+      setBuyers(res.buyers);
+      saveBuyers(res.buyers);
+      draftBuyerId = res.buyer.id;
+      draftCompany = res.buyer.company_name;
+      draftBuyerName = res.buyer.buyer_name;
+      draftBuyerMobile = res.buyer.mobile;
+    }
+
+    const draftRecord: BillRecord = {
+      ...activeBill,
+      ...billMath,
+      id: activeBill.id || `draft_${Date.now()}`,
+      locked: false,
+      serial_number: null,
+      buyer_id: sold ? draftBuyerId : null,
+      buyer_company: sold ? draftCompany : '',
+      buyer: sold ? draftBuyerName : '',
+      buyer_mobile: sold ? draftBuyerMobile : '',
+      sale_status: sold ? 'Sold' : 'Not Sold',
+    };
+
+    const existingIdx = bills.findIndex((b) => b.id === draftRecord.id);
+    const nextBills =
+      existingIdx >= 0
+        ? bills.map((b, i) => (i === existingIdx ? draftRecord : b))
+        : [draftRecord, ...bills];
+
+    setBills(nextBills);
+    saveBills(nextBills);
+    setActiveBill(createEmptyDraft());
+    setFarmerConsent(false);
+    setStatusBanner({
+      type: 'success',
+      text: `Saved open draft Lot #${draftRecord.lot_number || '—'} (${
+        sold ? draftCompany || draftBuyerName : 'Not Sold'
+      }) to Ledger.`,
+    });
+  };
+
+  const confirmAndLockBill = (targetBill: BillRecord, fromLedger = false) => {
+    if (targetBill.locked) return;
+
+    const fKey = getFarmerKey(
+      targetBill.farmer_name,
+      targetBill.village_en || targetBill.village_kn
+    );
+    const pendingBal =
+      targetBill.farmer_name && (targetBill.village_en || targetBill.village_kn)
+        ? Number(advances[fKey]?.balance || 0)
+        : 0;
+
+    const targetMath = computeBillMath(targetBill, settings, pendingBal);
+    const targetVal = validateBillForSave(targetBill, targetMath, bills);
+
+    if (!targetVal.isValid) {
+      setActiveBill(targetBill);
+      if (fromLedger) setShowLedger(false);
+      const q = getNextTargetedQuestion(targetVal.missingFields, targetBill.farmer_name);
       setStatusBanner({
         type: 'error',
-        text: validation.errors[0],
+        text: targetVal.errors[0],
       });
       if (q) {
         speakText(`${q.kn} ${q.en}`, 'kn-IN');
@@ -683,19 +1040,53 @@ export default function App() {
       return;
     }
 
+    const sold =
+      targetBill.sale_status !== 'Not Sold' &&
+      Boolean(String(targetBill.buyer_company || '').trim() || String(targetBill.buyer || '').trim());
+
+    let updatedBuyerId = targetBill.buyer_id || null;
+    let updatedCompany = String(targetBill.buyer_company || '').trim();
+    let updatedBuyerName = String(targetBill.buyer || '').trim();
+    let updatedBuyerMobile = String(targetBill.buyer_mobile || '').replace(/\D/g, '').slice(-10);
+
+    if (sold) {
+      const res = upsertBuyer(buyers, {
+        id: updatedBuyerId,
+        company_name: updatedCompany || updatedBuyerName,
+        buyer_name: updatedBuyerName || updatedCompany,
+        mobile: updatedBuyerMobile,
+      });
+      setBuyers(res.buyers);
+      saveBuyers(res.buyers);
+      updatedBuyerId = res.buyer.id;
+      updatedCompany = res.buyer.company_name;
+      updatedBuyerName = res.buyer.buyer_name;
+      updatedBuyerMobile = res.buyer.mobile;
+    }
+
     const shopCode = getShopCode(settings.shopName);
     const serial = getNextSerialNumber(shopCode);
 
     const lockedBill: BillRecord = {
-      ...activeBill,
-      ...billMath,
-      id: `bill_${Date.now()}`,
+      ...targetBill,
+      ...targetMath,
+      id: targetBill.id.startsWith('bill_') ? targetBill.id : `bill_${Date.now()}`,
       serial_number: serial,
       locked: true,
       confirmed_at: new Date().toISOString(),
+      buyer_id: sold ? updatedBuyerId : null,
+      buyer_company: sold ? updatedCompany : '',
+      buyer: sold ? updatedBuyerName : '',
+      buyer_mobile: sold ? updatedBuyerMobile : '',
+      sale_status: sold ? 'Sold' : 'Not Sold',
     };
 
-    const nextBills = [lockedBill, ...bills];
+    const existingIdx = bills.findIndex((b) => b.id === targetBill.id);
+    const nextBills =
+      existingIdx >= 0
+        ? bills.map((b, i) => (i === existingIdx ? lockedBill : b))
+        : [lockedBill, ...bills];
+
     setBills(nextBills);
     saveBills(nextBills);
     setActiveBill(lockedBill);
@@ -705,15 +1096,11 @@ export default function App() {
       (lockedBill.village_en || lockedBill.village_kn) &&
       (lockedBill.earlier_advance_recovered > 0 || lockedBill.advance_today > 0)
     ) {
-      const key = getFarmerKey(
-        lockedBill.farmer_name,
-        lockedBill.village_en || lockedBill.village_kn
-      );
-      const prevBal = Number(advances[key]?.balance || 0);
+      const prevBal = Number(advances[fKey]?.balance || 0);
       const nextBal = Math.max(0, prevBal - lockedBill.earlier_advance_recovered);
       const nextAdv = {
         ...advances,
-        [key]: {
+        [fKey]: {
           farmer_name: lockedBill.farmer_name,
           village: `${lockedBill.village_kn} / ${lockedBill.village_en}`,
           balance: nextBal,
@@ -733,13 +1120,20 @@ export default function App() {
 
     setStatusBanner({
       type: 'success',
-      text: `Bill ${serial} (${lockedBill.date}) locked & saved.`,
+      text: sold
+        ? `Bill ${serial} (${lockedBill.date}) locked & saved.`
+        : `Bill ${serial} (${lockedBill.date}) marked Not Sold & saved — ₹${formatINR(lockedBill.net)} to farmer.`,
     });
     speakText(
-      `ಬಿಲ್ ${serial} ದೃಢೀಕರಿಸಿ ಉಳಿಸಲಾಗಿದೆ. ನಿವ್ವಳ ಪಾವತಿ ${lockedBill.net} ರೂಪಾಯಿ.`,
+      sold
+        ? `ಬಿಲ್ ${serial} ದೃಢೀಕರಿಸಿ ಉಳಿಸಲಾಗಿದೆ. ನಿವ್ವಳ ಪಾವತಿ ${lockedBill.net} ರೂಪಾಯಿ.`
+        : `ಬಿಲ್ ${serial} ಮಾರಾಟವಾಗದ ಬಿಲ್ ಎಂದು ಉಳಿಸಲಾಗಿದೆ. ರೈತರಿಗೆ ನಿವ್ವಳ ಪಾವತಿ ${lockedBill.net} ರೂಪಾಯಿ.`,
       'kn-IN'
     );
   };
+
+  const handleConfirmBill = () => confirmAndLockBill(activeBill, false);
+  const handleFinalizeBillFromLedger = (bill: BillRecord) => confirmAndLockBill(bill, true);
 
   const handleQuickPaymentUpdate = (status: string, mode: string) => {
     if (!activeBill.locked) return;
@@ -855,23 +1249,30 @@ export default function App() {
             bill={activeBill}
             math={billMath}
             validation={validation}
+            buyers={buyers}
+            settings={settings}
             flashedFields={flashedFields}
             lowConfidenceFields={lowConfidenceFields}
             farmerConsent={farmerConsent}
+            editSignal={editBillSignal}
             onToggleConsent={setFarmerConsent}
             onReadAloud={() =>
               speakText(buildBillReadoutText({ ...activeBill, ...billMath }), 'kn-IN')
             }
             onConfirm={handleConfirmBill}
+            onSaveDraft={handleSaveDraft}
+            onSaveEdits={handleSaveBillEdits}
+            onAssignBuyer={(payload) => handleAssignBuyerToBill(activeBill.id, payload)}
+            onUpdateHamali={handleUpdateHamali}
             onQuickPaymentUpdate={handleQuickPaymentUpdate}
             onEditField={(f) =>
               setStatusBanner({
                 type: 'info',
-                text: `Tap Speak or Type to change ${f.replace('_', ' ')} (e.g. "Farmer name Basavaraj maadu").`,
+                text: `Tap Edit Bill or Speak/Type to change ${f.replace('_', ' ')}.`,
               })
             }
             onQuickAdvanceChoice={(amt) => {
-              setActiveBill((prev) => ({ ...prev, earlier_advance_recovered: amt }));
+              persistUpdatedBill({ ...activeBill, earlier_advance_recovered: amt });
               triggerFlash(['earlier_advance_to_deduct']);
             }}
           />
@@ -1000,12 +1401,23 @@ export default function App() {
         isOpen={showLedger}
         onClose={() => setShowLedger(false)}
         bills={bills}
+        activeDraft={activeBill}
+        buyers={buyers}
+        settings={settings}
         advances={advances}
         syncQueue={syncQueue}
         isOnline={isOnline}
         isSyncing={isSyncing}
         onSyncNow={flushSyncQueue}
         onSelectBill={(b) => setActiveBill(b)}
+        onEditBill={(b) => {
+          setActiveBill(b);
+          setEditBillSignal({ billId: b.id, nonce: Date.now() });
+          setShowLedger(false);
+        }}
+        onAssignBillBuyer={(billId, payload) => handleAssignBuyerToBill(billId, payload)}
+        onFinalizeBill={handleFinalizeBillFromLedger}
+        onAddBuyer={handleAddBuyer}
       />
 
       {/* High-Commission / 0% APMC Re-Confirmation Modal */}
