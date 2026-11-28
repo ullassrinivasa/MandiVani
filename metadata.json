@@ -1,0 +1,6 @@
+{
+  "name": "MandiVani",
+  "description": "Voice-first Kannada and English APMC commission agent bill (patti) generator with deterministic math, farmer advance tracking, and WhatsApp receipts.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

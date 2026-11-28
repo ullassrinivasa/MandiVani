@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Noto Sans", "Noto Sans Kannada", system-ui, sans-serif;
+  --font-kannada: "Noto Sans Kannada", "Noto Sans", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: "Noto Sans", "Noto Sans Kannada", system-ui, sans-serif;
+    background-color: #F3EFE4;
+    color: #1C1917;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes amberFlash {
+  0% {
+    background-color: #FDE68A;
+    border-color: #D97706;
+  }
+  50% {
+    background-color: #FEF3C7;
+    border-color: #F59E0B;
+  }
+  100% {
+    background-color: #FFFBEB;
+    border-color: #D97706;
+  }
+}
+
+.animate-amber-flash {
+  animation: amberFlash 1.4s ease-out;
+}
